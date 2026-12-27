@@ -25,6 +25,7 @@ func TestSeatPrice(t *testing.T) {
 		require.True(t, ok, id)
 		require.Equal(t, want, price, id)
 	}
+
 	for _, id := range []string{"", "A", "1", "0A", "3A", "13A", "1G", "1a", "01A", "+1A", "-1A", "1 A", "1AA", "1Ａ", "99999999999999999999A"} {
 		_, ok := fares.SeatPrice(id)
 		require.False(t, ok, id)
@@ -64,6 +65,7 @@ func TestCheckBags(t *testing.T) {
 				require.NoError(t, err)
 				return
 			}
+
 			require.ErrorContains(t, err, tt.want)
 		})
 	}
@@ -85,16 +87,44 @@ func TestTotal(t *testing.T) {
 }
 
 func TestMemory(t *testing.T) {
-	flight, err := Demo().Flight(t.Context(), "AF963")
+	flight, err := Demo().Flight(t.Context(), Demo()[1].ID)
 	require.NoError(t, err)
 	require.Equal(t, "Paris", flight.To)
 	_, err = Demo().Flight(t.Context(), "nope")
 	require.ErrorIs(t, err, ErrFlightNotFound)
 }
 
+// A flight number says which route it is. It flies again and again, and every
+// departure has seats of its own, so it needs an ID of its own.
+func TestDemoHasOneNumberOnTwoDays(t *testing.T) {
+	var departures []Flight
+
+	for _, flight := range Demo() {
+		if flight.Number == "LY315" {
+			departures = append(departures, flight)
+		}
+	}
+
+	require.Len(t, departures, 2)
+	require.NotEqual(t, departures[0].ID, departures[1].ID)
+	require.NotEqual(t, departures[0].Departure, departures[1].Departure)
+	_, err := Demo().Flight(t.Context(), "LY315")
+	require.ErrorIs(t, err, ErrFlightNotFound, "a number does not say which departure")
+}
+
+// Seats are kept under the flight's ID, so after a restart it must be the same.
+func TestDemoIDsAreStable(t *testing.T) {
+	for i, flight := range Demo() {
+		require.Equal(t, flight.ID, Demo()[i].ID)
+	}
+}
+
 func TestDemoFlightsAreBookable(t *testing.T) {
 	seen := map[string]bool{}
+
 	for _, flight := range Demo() {
+		require.NotEmpty(t, flight.Number)
+		require.NotEqual(t, flight.Number, flight.ID)
 		require.False(t, seen[flight.ID])
 		seen[flight.ID] = true
 		require.NotEmpty(t, flight.SeatIDs())
@@ -104,8 +134,9 @@ func TestDemoFlightsAreBookable(t *testing.T) {
 }
 
 func TestFlightJSON(t *testing.T) {
-	encoded, err := json.Marshal(Flight{ID: "LY1", Fares: fares})
+	encoded, err := json.Marshal(Flight{ID: "f-1", Number: "LY1", Fares: fares})
 	require.NoError(t, err)
+	require.Contains(t, string(encoded), `"id":"f-1","number":"LY1"`)
 	require.Contains(t, string(encoded), `"cabins":[{"name":"Business","firstRow":1,"lastRow":2,"seatPriceCents":50000}`)
 	require.Contains(t, string(encoded), `"bags":[{"id":"cabin","name":"Cabin bag","priceCents":2500,"maxPerSeat":1}`)
 }

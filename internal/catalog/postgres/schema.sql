@@ -1,11 +1,14 @@
 -- btree_gist lets an exclusion constraint compare flight_id with "=".
 CREATE EXTENSION IF NOT EXISTS btree_gist;
 
+-- A flight is one departure. The same number flies on many days.
 CREATE TABLE flights (
-    id          text PRIMARY KEY CHECK (id <> ''),
+    id          text PRIMARY KEY DEFAULT gen_random_uuid() CHECK (id <> ''),
+    number      text NOT NULL CHECK (number <> ''),
     origin      text NOT NULL,
     destination text NOT NULL,
-    departure   timestamptz NOT NULL
+    departure   timestamptz NOT NULL,
+    UNIQUE (number, departure)
 );
 CREATE INDEX ON flights (departure);
 

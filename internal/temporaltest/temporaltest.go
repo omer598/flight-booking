@@ -25,24 +25,31 @@ func StartServer(t *testing.T, extraArgs ...string) client.Client {
 	// With no cache, workers rebuild state from history on every task, exactly
 	// as they would after a crash.
 	worker.SetStickyWorkflowCacheSize(0)
-	return Start(t, testsuite.DevServerOptions{ExtraArgs: extraArgs}).Client()
+
+	server := Start(t, testsuite.DevServerOptions{ExtraArgs: extraArgs})
+
+	return server.Client()
 }
 
 // Start is StartServer for tests that need the server itself. Whoever asks for
 // these tests wants them to run, so a missing CLI is a failure, not a skip.
 func Start(t *testing.T, options testsuite.DevServerOptions) *testsuite.DevServer {
 	t.Helper()
+
 	cli, err := exec.LookPath("temporal")
 	require.NoError(t, err, "these tests need the Temporal CLI: https://docs.temporal.io/cli")
+
 	options.ExistingPath = cli
 	options.LogLevel = "error"
 	options.Stdout, options.Stderr = io.Discard, io.Discard
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
+
 	server, err := testsuite.StartDevServer(ctx, options)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = server.Stop() })
+
 	return server
 }
 
@@ -50,13 +57,17 @@ func Start(t *testing.T, options testsuite.DevServerOptions) *testsuite.DevServe
 // fails if the workflow is not deterministic.
 func RequireReplay(t *testing.T, ctx context.Context, c client.Client, workflowID string, register func(worker.WorkflowReplayer)) {
 	t.Helper()
+
 	var recorded history.History
+
 	events := c.GetWorkflowHistory(ctx, workflowID, "", false, enums.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
 	for events.HasNext() {
 		event, err := events.Next()
 		require.NoError(t, err)
+
 		recorded.Events = append(recorded.Events, event)
 	}
+
 	replayer := worker.NewWorkflowReplayer()
 	register(replayer)
 	require.NoError(t, replayer.ReplayWorkflowHistory(nil, &recorded))

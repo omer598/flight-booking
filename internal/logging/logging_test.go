@@ -9,6 +9,7 @@ import (
 
 func TestLevelFiltersMessages(t *testing.T) {
 	var out bytes.Buffer
+
 	logger, err := New(&out, "warn")
 	require.NoError(t, err)
 	logger.Info("quiet")

@@ -18,12 +18,14 @@ func TestRejectionNamesPlaceAndArguments(t *testing.T) {
 	h.run()
 
 	failed.requireError(t, inventory.ErrTypeSeatsUnavailable)
+
 	for _, want := range []string{
 		"order.(*order).selectSeats (workflow.go:", "order.(*Activities).HoldSeats (activities.go:",
 		"order=" + me, "flight=LY1", "seats=[5C 4A]",
 	} {
 		require.ErrorContains(t, failed.err, want)
 	}
+
 	require.Equal(t, "seats unavailable: 5C", errs.Root(failed.err).Message())
 	require.Len(t, h.flights.requestIDs, 1, "a rejected hold must not be retried")
 }

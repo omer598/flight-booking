@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
@@ -56,10 +57,12 @@ func TestIntegration(t *testing.T) {
 		"open orders outlive the catalog":      {0, testCatalogDown},
 		"an ended flight is not sold again":    {0, testEndedFlight},
 	}
+
 	n := 0
 	for name, tt := range tests {
 		n++
 		flight := catalog.Flight{ID: fmt.Sprintf("T%d", n), Fares: testFares(10000)}
+
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			tt.run(t, newSystem(t, ctx, c, flight, tt.hold))
@@ -90,6 +93,7 @@ func testFares(seatCents int64) catalog.Fares {
 
 func newSystem(t *testing.T, ctx context.Context, c client.Client, flight catalog.Flight, hold time.Duration) *system {
 	t.Helper()
+
 	s := &system{
 		Service: &Service{Client: c, Catalog: catalog.Memory{flight}, TaskQueue: flight.ID, HoldDuration: hold},
 		ctx:     ctx,
@@ -97,11 +101,17 @@ func newSystem(t *testing.T, ctx context.Context, c client.Client, flight catalo
 	}
 	s.startWorker(t)
 	t.Cleanup(func() { s.worker.Stop() })
+
 	return s
 }
 
 func (this *system) startWorker(t *testing.T) {
 	t.Helper()
+	require.NoError(t, this.runWorker())
+}
+
+// runWorker is startWorker for other goroutines, which must not end the test.
+func (this *system) runWorker() error {
 	this.worker = worker.New(this.Client, this.TaskQueue, worker.Options{})
 	this.worker.RegisterWorkflow(inventory.FlightWorkflow)
 	registerOrder(this.worker)
@@ -110,7 +120,8 @@ func (this *system) startWorker(t *testing.T) {
 		Payments: payments{&this.payments, this},
 		Notifier: order.LogNotifier{},
 	})
-	require.NoError(t, this.worker.Start())
+
+	return this.worker.Start()
 }
 
 func registerOrder(r interface {
@@ -129,6 +140,7 @@ func (this flights) Hold(ctx context.Context, requestID, flightID, orderID strin
 	if err == nil && this.system.afterHold != nil {
 		err = this.system.afterHold()
 	}
+
 	return err
 }
 
@@ -141,6 +153,7 @@ func (this payments) Validate(ctx context.Context, code string) error {
 	if this.system.validate != nil {
 		return this.system.validate(ctx)
 	}
+
 	return this.InMemory.Validate(ctx, code)
 }
 
@@ -149,16 +162,19 @@ func (this payments) Charge(ctx context.Context, orderID string, cents int64) er
 	if err == nil && this.system.afterCharg != nil {
 		err = this.system.afterCharg()
 	}
+
 	return err
 }
 
 // failOnce returns a function that fails the first time only, and its number of calls.
 func failOnce() (func() error, *atomic.Int32) {
 	var calls atomic.Int32
+
 	return func() error {
 		if calls.Add(1) == 1 {
 			return errors.New("the reply was lost")
 		}
+
 		return nil
 	}, &calls
 }
@@ -166,23 +182,27 @@ func failOnce() (func() error, *atomic.Int32) {
 // newOrder also checks, when the test ends, that the order's history replays.
 func (this *system) newOrder(t *testing.T, seats ...string) string {
 	t.Helper()
-	created, err := this.CreateOrder(this.ctx, this.flight)
+
+	created, err := this.CreateOrder(this.ctx, uuid.NewString(), this.flight)
 	require.NoError(t, err)
 	require.Equal(t, order.StatusCreated, created.Status)
 	t.Cleanup(func() {
 		temporaltest.RequireReplay(t, this.ctx, this.Client, order.WorkflowID(created.OrderID),
 			func(r worker.WorkflowReplayer) { registerOrder(r) })
 	})
+
 	if len(seats) > 0 {
 		held, err := this.SelectSeats(this.ctx, created.OrderID, seats)
 		require.NoError(t, err)
 		require.Equal(t, order.StatusHeld, held.Status)
 	}
+
 	return created.OrderID
 }
 
 func (this *system) startPayment(t *testing.T, orderID string) {
 	t.Helper()
+
 	paying, err := this.Pay(this.ctx, orderID, code)
 	require.NoError(t, err)
 	require.Equal(t, order.StatusPaying, paying.Status)
@@ -190,42 +210,55 @@ func (this *system) startPayment(t *testing.T, orderID string) {
 
 func (this *system) waitFor(t *testing.T, orderID string, status order.Status) order.State {
 	t.Helper()
+
 	var last order.State
+
 	require.Eventually(t, func() bool {
 		var err error
+
 		last, err = this.Order(this.ctx, orderID)
+
 		return err == nil && last.Status == status
 	}, 30*time.Second, 50*time.Millisecond, "never became %s", status)
+
 	return last
 }
 
 func (this *system) requireSeat(t *testing.T, id string, status inventory.SeatStatus, orderID string) {
 	t.Helper()
+
 	seats, err := this.Seats(this.ctx, this.flight)
 	require.NoError(t, err)
+
 	for _, seat := range seats {
 		if seat.ID == id {
 			require.Equal(t, status, seat.Status)
 			require.Equal(t, orderID, seat.OrderID)
+
 			return
 		}
 	}
+
 	t.Fatalf("no seat %s", id)
 }
 
 // acceptedUpdates counts the changes written to the flight's history.
 func (this *system) acceptedUpdates(t *testing.T) int {
 	t.Helper()
+
 	n := 0
+
 	events := this.Client.GetWorkflowHistory(this.ctx, inventory.WorkflowID(this.flight), "", false,
 		enums.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
 	for events.HasNext() {
 		event, err := events.Next()
 		require.NoError(t, err)
+
 		if event.GetEventType() == enums.EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED {
 			n++
 		}
 	}
+
 	return n
 }
 
@@ -235,7 +268,7 @@ func testSoldSeatsSurviveReopening(t *testing.T, s *system) {
 	s.waitFor(t, id, order.StatusConfirmed)
 
 	restarted := &Service{Client: s.Client, Catalog: s.Catalog, TaskQueue: s.TaskQueue}
-	_, err := restarted.CreateOrder(s.ctx, s.flight)
+	_, err := restarted.CreateOrder(s.ctx, uuid.NewString(), s.flight)
 	require.NoError(t, err)
 	s.requireSeat(t, "1A", inventory.SeatSold, id)
 	require.EqualValues(t, 10000, s.payments.Charged(id))
@@ -247,6 +280,7 @@ func testChangeRestartsTimer(t *testing.T, s *system) {
 	require.NoError(t, err)
 
 	time.Sleep(1500 * time.Millisecond)
+
 	second, err := s.SelectSeats(s.ctx, id, []string{"1B"})
 	require.NoError(t, err)
 	require.WithinDuration(t, time.Now().Add(3*time.Second), *second.ExpiresAt, time.Second)
@@ -263,12 +297,15 @@ func testChangeRestartsTimer(t *testing.T, s *system) {
 // The hold ends while the code is being checked. The customer keeps the seats.
 func testPaymentOutlivesHold(t *testing.T, s *system) {
 	var seatDuring atomic.Value
+
 	s.validate = func(ctx context.Context) error {
 		time.Sleep(3 * time.Second)
+
 		seats, err := s.Seats(ctx, s.flight)
 		if err == nil {
 			seatDuring.Store(seats[0].Status)
 		}
+
 		return err
 	}
 	id := s.newOrder(t, "1A")
@@ -281,15 +318,19 @@ func testPaymentOutlivesHold(t *testing.T, s *system) {
 func testConcurrentPayments(t *testing.T, s *system) {
 	// The payment stays in progress until every request has its answer.
 	answered := make(chan struct{})
+
 	var validations atomic.Int32
+
 	s.validate = func(context.Context) error {
 		validations.Add(1)
 		<-answered
+
 		return nil
 	}
 	id := s.newOrder(t, "1A")
 
 	results := make([]error, 10)
+
 	var wg sync.WaitGroup
 	for i := range results {
 		wg.Go(func() {
@@ -299,18 +340,22 @@ func testConcurrentPayments(t *testing.T, s *system) {
 			})
 		})
 	}
+
 	wg.Wait()
 	close(answered)
 
 	accepted := 0
+
 	for _, err := range results {
 		if err == nil {
 			accepted++
 			continue
 		}
+
 		require.NotNil(t, errs.Root(err), "%v", err)
 		require.Equal(t, order.ErrTypePaymentInProgress, errs.Root(err).Type())
 	}
+
 	require.Equal(t, 1, accepted)
 	s.waitFor(t, id, order.StatusConfirmed)
 	require.EqualValues(t, 1, validations.Load())
@@ -342,8 +387,11 @@ func testLostChargeReply(t *testing.T, s *system) {
 
 // Should not happen, but money is involved: the seats vanish before they are sold.
 func testLostSeatsAreRefunded(t *testing.T, s *system) {
-	var id string
-	var charged atomic.Bool
+	var (
+		id      string
+		charged atomic.Bool
+	)
+
 	s.afterCharg = func() error {
 		charged.Store(true)
 		return (&order.TemporalFlights{Client: s.Client}).Release(s.ctx, "operator", s.flight, id)
@@ -360,13 +408,17 @@ func testLostSeatsAreRefunded(t *testing.T, s *system) {
 
 func testWorkerDiesDuringPayment(t *testing.T, s *system) {
 	started := make(chan struct{})
+
 	var calls atomic.Int32
+
 	s.validate = func(ctx context.Context) error {
 		if calls.Add(1) > 1 {
 			return nil
 		}
+
 		close(started)
 		<-ctx.Done()
+
 		return ctx.Err()
 	}
 	id := s.newOrder(t, "1A")
@@ -390,12 +442,13 @@ func testCancel(t *testing.T, s *system) {
 
 // An order for a flight with no workflow must get an answer, not retry forever.
 func testUnknownFlight(t *testing.T, s *system) {
-	created, err := s.CreateOrder(s.ctx, s.flight)
+	created, err := s.CreateOrder(s.ctx, uuid.NewString(), s.flight)
 	require.NoError(t, err)
 	require.NoError(t, s.Client.TerminateWorkflow(s.ctx, inventory.WorkflowID(s.flight), "", "test"))
 
 	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
 	defer cancel()
+
 	_, err = s.SelectSeats(ctx, created.OrderID, []string{"1A"})
 	require.NotNil(t, errs.Root(err), "%v", err)
 	require.Equal(t, order.ErrTypeFlightNotFound, errs.Root(err).Type())
@@ -410,10 +463,12 @@ func testErrors(t *testing.T, s *system) {
 	root := errs.Root(err)
 	require.NotNil(t, root, "%v", err)
 	require.Equal(t, inventory.ErrTypeSeatsUnavailable, root.Type())
+
 	var taken []string
 	require.NoError(t, root.Details(&taken))
 	require.Equal(t, []string{"1A"}, taken)
-	for _, want := range []string{"inventory.FlightWorkflow", "order.(*Activities).HoldSeats", "booking.(*Service).SelectSeats",
+
+	for _, want := range []string{"inventory.registerHandlers", "order.(*Activities).HoldSeats", "booking.(*Service).SelectSeats",
 		"order=" + id, "seats=[1A 1B]"} {
 		require.ErrorContains(t, err, want)
 	}
@@ -424,11 +479,12 @@ func testErrors(t *testing.T, s *system) {
 	require.NotContains(t, err.Error(), "98x76")
 
 	const nobody = "3f0e9f4e-6d1c-4d63-9d3c-0d5a3c1b2a11"
+
 	_, err = s.Order(s.ctx, nobody)
 	require.ErrorIs(t, err, ErrOrderNotFound)
 	_, err = s.SelectSeats(s.ctx, nobody, []string{"1A"})
 	require.ErrorIs(t, err, ErrOrderNotFound)
-	_, err = s.CreateOrder(s.ctx, "nope")
+	_, err = s.CreateOrder(s.ctx, uuid.NewString(), "nope")
 	require.ErrorIs(t, err, catalog.ErrFlightNotFound)
 }
 
@@ -436,9 +492,11 @@ func testErrors(t *testing.T, s *system) {
 // worker to report it. What they are told must be what the workflow says later.
 func testOpenWithoutWorker(t *testing.T, s *system) {
 	s.worker.Stop()
+
 	ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
 	defer cancel()
-	created, err := s.CreateOrder(ctx, s.flight)
+
+	created, err := s.CreateOrder(ctx, uuid.NewString(), s.flight)
 	require.NoError(t, err)
 
 	s.startWorker(t)
@@ -447,6 +505,7 @@ func testOpenWithoutWorker(t *testing.T, s *system) {
 		if err == nil {
 			require.Equal(t, state, created)
 		}
+
 		return err
 	}))
 	_, err = s.SelectSeats(s.ctx, created.OrderID, []string{"1A"})
@@ -458,6 +517,7 @@ func testBags(t *testing.T, s *system) {
 	state, err := s.SelectBags(s.ctx, id, map[string]int{"checked": 3})
 	require.NoError(t, err)
 	require.EqualValues(t, 2*10000+3*4000, state.TotalCents)
+
 	_, err = s.SelectBags(s.ctx, id, map[string]int{"checked": 5})
 	require.True(t, refused(err, inventory.ErrTypeInvalidRequest), "%v", err)
 
@@ -491,7 +551,7 @@ func (brokenCatalog) Flight(context.Context, string) (catalog.Flight, error) {
 func testCatalogDown(t *testing.T, s *system) {
 	id := s.newOrder(t, "1A")
 	s.Catalog = brokenCatalog{}
-	_, err := s.CreateOrder(s.ctx, s.flight)
+	_, err := s.CreateOrder(s.ctx, uuid.NewString(), s.flight)
 	require.ErrorIs(t, err, catalog.ErrUnavailable)
 
 	_, err = s.SelectSeats(s.ctx, id, []string{"1A", "1B"})
@@ -506,7 +566,7 @@ func testEndedFlight(t *testing.T, s *system) {
 	s.newOrder(t, "1A")
 	require.NoError(t, s.Client.TerminateWorkflow(s.ctx, inventory.WorkflowID(s.flight), "", "test"))
 	restarted := &Service{Client: s.Client, Catalog: s.Catalog, TaskQueue: s.TaskQueue}
-	created, err := restarted.CreateOrder(s.ctx, s.flight)
+	created, err := restarted.CreateOrder(s.ctx, uuid.NewString(), s.flight)
 	require.NoError(t, err)
 	_, err = restarted.SelectSeats(s.ctx, created.OrderID, []string{"1A"})
 	require.True(t, refused(err, order.ErrTypeFlightNotFound), "%v", err)

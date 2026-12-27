@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -15,10 +16,14 @@ import (
 // captureLogs returns everything logged during the test, down to debug.
 func captureLogs(t *testing.T) *bytes.Buffer {
 	t.Helper()
+
 	var out bytes.Buffer
+
 	previous := slog.Default()
+
 	slog.SetDefault(slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(previous) })
+
 	return &out
 }
 
@@ -37,8 +42,10 @@ func TestRequestLog(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			logs := captureLogs(t)
-			NewHandler(tt.booking, fstest.MapFS{}, 15*time.Second).ServeHTTP(httptest.NewRecorder(),
-				httptest.NewRequest(tt.method, tt.path, strings.NewReader(tt.body)))
+			request := httptest.NewRequest(tt.method, tt.path, strings.NewReader(tt.body))
+			request.AddCookie(&http.Cookie{Name: ownerCookie, Value: ownerSecret})
+			NewHandler(tt.booking, fstest.MapFS{}, 15*time.Second).ServeHTTP(httptest.NewRecorder(), request)
+
 			for _, want := range tt.want {
 				require.Contains(t, logs.String(), want)
 			}

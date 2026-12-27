@@ -26,11 +26,13 @@ func TestFailureRate(t *testing.T) {
 	count := func(rate float64) int {
 		simulator := &Simulator{FailureRate: rate}
 		failures := 0
+
 		for range 20000 {
 			if simulator.Validate(t.Context(), "12345") != nil {
 				failures++
 			}
 		}
+
 		return failures
 	}
 	require.Zero(t, count(0))
@@ -41,6 +43,7 @@ func TestFailureRate(t *testing.T) {
 func TestValidateStopsWhenOutOfTime(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
 	defer cancel()
+
 	simulator := &Simulator{Delay: time.Hour}
 	require.ErrorIs(t, simulator.Validate(ctx, "12345"), context.DeadlineExceeded)
 }
@@ -51,12 +54,14 @@ func TestValidateRejectsMalformedCode(t *testing.T) {
 
 func TestChargeHappensOncePerOrder(t *testing.T) {
 	ledger := &Memory{}
+
 	var wg sync.WaitGroup
 	for range 20 {
 		wg.Go(func() {
 			assert.NoError(t, safe.Call(func() error { return ledger.Charge(context.Background(), "a", 500) }))
 		})
 	}
+
 	wg.Wait()
 	require.NoError(t, ledger.Charge(t.Context(), "b", 700))
 	require.EqualValues(t, 500, ledger.Charged("a"))
@@ -68,8 +73,10 @@ func TestChargeHappensOncePerOrder(t *testing.T) {
 func TestRefund(t *testing.T) {
 	ledger := &Memory{}
 	require.NoError(t, ledger.Charge(t.Context(), "a", 500))
+
 	for range 2 {
 		require.NoError(t, ledger.Refund(t.Context(), "a"))
 	}
+
 	require.Zero(t, ledger.Charged("a"))
 }

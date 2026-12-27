@@ -22,7 +22,10 @@ import (
 	"flight-booking/internal/order"
 )
 
-const orderPath = "/api/orders/3f0e9f4e-6d1c-4d63-9d3c-0d5a3c1b2a11"
+// ownerSecret is the cookie of the order at orderPath.
+const ownerSecret = "test-secret"
+
+var orderPath = "/api/orders/" + orderIDOf(ownerSecret)
 
 // fakeBooking answers every call with the same error, or with fixed data.
 type fakeBooking struct {
@@ -39,6 +42,7 @@ func (this *fakeBooking) record(parts ...string) (order.State, error) {
 	if this.err != nil {
 		return order.State{}, this.err
 	}
+
 	return held, nil
 }
 
@@ -49,8 +53,11 @@ func (this *fakeBooking) Seats(_ context.Context, id string) ([]inventory.Seat, 
 	_, err := this.record("seats", id)
 	return []inventory.Seat{{ID: "1A", Status: inventory.SeatHeld, OrderID: "someone-else"}}, err
 }
-func (this *fakeBooking) CreateOrder(_ context.Context, id string) (order.State, error) {
-	return this.record("create", id)
+func (this *fakeBooking) CreateOrder(_ context.Context, orderID, flightID string) (order.State, error) {
+	state, err := this.record("create", flightID)
+	state.OrderID = orderID
+
+	return state, err
 }
 func (this *fakeBooking) Order(_ context.Context, id string) (order.State, error) {
 	return this.record("order")
@@ -67,11 +74,17 @@ func (this *fakeBooking) Pay(_ context.Context, _, code string) (order.State, er
 
 func call(t *testing.T, fake *fakeBooking, method, path, body string) (*httptest.ResponseRecorder, map[string]any) {
 	t.Helper()
+
 	web := fstest.MapFS{"index.html": {Data: []byte("<h1>web app</h1>")}}
 	recorder := httptest.NewRecorder()
-	NewHandler(fake, web, 15*time.Second).ServeHTTP(recorder, httptest.NewRequest(method, path, strings.NewReader(body)))
+	request := httptest.NewRequest(method, path, strings.NewReader(body))
+	request.AddCookie(&http.Cookie{Name: ownerCookie, Value: ownerSecret})
+	NewHandler(fake, web, 15*time.Second).ServeHTTP(recorder, request)
+
 	var object map[string]any
+
 	_ = json.Unmarshal(recorder.Body.Bytes(), &object)
+
 	return recorder, object
 }
 
@@ -103,13 +116,15 @@ func TestRoutes(t *testing.T) {
 }
 
 func TestCreatedOrderHasLocation(t *testing.T) {
-	response, _ := call(t, &fakeBooking{}, "POST", "/api/orders", `{"flightId":"LY1"}`)
-	require.Equal(t, "/api/orders/o", response.Header().Get("Location"))
+	response, body := call(t, &fakeBooking{}, "POST", "/api/orders", `{"flightId":"LY1"}`)
+	require.NotEmpty(t, body["orderId"])
+	require.Equal(t, "/api/orders/"+body["orderId"].(string), response.Header().Get("Location"))
 }
 
 func TestListFlights(t *testing.T) {
 	response, _ := call(t, &fakeBooking{flights: []catalog.Flight{{ID: "LY1"}}}, "GET", "/api/flights", "")
 	require.Equal(t, 200, response.Code)
+
 	var flights []catalog.Flight
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &flights))
 	require.Equal(t, "LY1", flights[0].ID)
@@ -121,7 +136,7 @@ func TestListFlights(t *testing.T) {
 	require.NotEmpty(t, body["error"])
 }
 
-// An order ID is all it takes to act on an order, so it must not leak.
+// Who has a seat is nobody else's business.
 func TestSeatMapHidesOrders(t *testing.T) {
 	response, _ := call(t, &fakeBooking{}, "GET", "/api/flights/LY1/seats", "")
 	require.Equal(t, 200, response.Code)
@@ -161,6 +176,7 @@ func TestErrorsMapToStatusCodes(t *testing.T) {
 	app := func(errType string, details ...any) error {
 		return temporal.NewNonRetryableApplicationError("message", errType, nil, details...)
 	}
+
 	tests := []struct {
 		err    error
 		status int
@@ -186,11 +202,13 @@ func TestErrorsMapToStatusCodes(t *testing.T) {
 		t.Run(tt.code, func(t *testing.T) {
 			response, body := call(t, &fakeBooking{err: tt.err}, "PUT", orderPath+"/seats", `{"seats":["1A"]}`)
 			require.Equal(t, tt.status, response.Code)
+
 			problem, ok := body["error"].(map[string]any)
 			require.True(t, ok, response.Body)
 			require.Equal(t, tt.code, problem["code"])
 			require.NotEmpty(t, problem["message"])
 			require.NotContains(t, response.Body.String(), "secret detail")
+
 			if tt.code == "SeatsUnavailable" {
 				require.Equal(t, []any{"1A"}, problem["seats"])
 			}

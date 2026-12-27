@@ -35,7 +35,9 @@ type SeatsUnavailableError struct {
 }
 
 func (this *SeatsUnavailableError) Error() string {
-	return "seats unavailable: " + strings.Join(this.Seats, ", ")
+	taken := strings.Join(this.Seats, ", ")
+
+	return "seats unavailable: " + taken
 }
 
 // Inventory is the seat state of one flight. Seats is a slice, not a map, so
@@ -49,7 +51,10 @@ func New(seatIDs []string) Inventory {
 	for i, id := range seatIDs {
 		seats[i] = Seat{ID: id, Status: SeatAvailable}
 	}
-	return Inventory{Seats: seats}
+
+	inventory := Inventory{Seats: seats}
+
+	return inventory
 }
 
 // CheckHold reports whether Hold would succeed, without changing anything.
@@ -57,32 +62,41 @@ func (this *Inventory) CheckHold(orderID string, seatIDs []string) error {
 	if orderID == "" {
 		return fmt.Errorf("%w: missing order ID", ErrInvalidRequest)
 	}
+
 	if len(seatIDs) == 0 {
 		return fmt.Errorf("%w: no seats requested", ErrInvalidRequest)
 	}
+
 	if this.has(orderID, SeatSold) {
 		return ErrAlreadyConfirmed
 	}
 
 	var taken []string
+
 	seen := make(map[string]bool, len(seatIDs))
 	for _, id := range seatIDs {
 		if seen[id] {
 			return fmt.Errorf("%w: seat %s requested twice", ErrInvalidRequest, id)
 		}
+
 		seen[id] = true
 
 		seat := this.find(id)
 		if seat == nil {
 			return fmt.Errorf("%w: unknown seat %s", ErrInvalidRequest, id)
 		}
+
 		if seat.Status != SeatAvailable && seat.OrderID != orderID {
 			taken = append(taken, id)
 		}
 	}
+
 	if len(taken) > 0 {
-		return &SeatsUnavailableError{Seats: taken}
+		unavailable := &SeatsUnavailableError{Seats: taken}
+
+		return unavailable
 	}
+
 	return nil
 }
 
@@ -93,11 +107,14 @@ func (this *Inventory) Hold(orderID string, seatIDs []string) error {
 	if err := this.CheckHold(orderID, seatIDs); err != nil {
 		return err
 	}
+
 	this.Release(orderID)
+
 	for _, id := range seatIDs {
 		seat := this.find(id)
 		seat.Status, seat.OrderID = SeatHeld, orderID
 	}
+
 	return nil
 }
 
@@ -117,14 +134,17 @@ func (this *Inventory) Confirm(orderID string) error {
 	if this.has(orderID, SeatSold) {
 		return nil
 	}
+
 	if !this.has(orderID, SeatHeld) {
 		return ErrNothingHeld
 	}
+
 	for i := range this.Seats {
 		if this.Seats[i].OrderID == orderID {
 			this.Seats[i].Status = SeatSold
 		}
 	}
+
 	return nil
 }
 
@@ -134,6 +154,7 @@ func (this *Inventory) find(id string) *Seat {
 			return &this.Seats[i]
 		}
 	}
+
 	return nil
 }
 
@@ -143,5 +164,6 @@ func (this *Inventory) has(orderID string, status SeatStatus) bool {
 			return true
 		}
 	}
+
 	return false
 }

@@ -40,9 +40,11 @@ type fakeFlights struct {
 func (this *fakeFlights) Confirm(_ context.Context, _, _, orderID string) error {
 	this.mu.Lock()
 	defer this.mu.Unlock()
+
 	if this.loseSeats {
 		return temporal.NewNonRetryableApplicationError("no seats", inventory.ErrTypeNothingHeld, nil)
 	}
+
 	return this.inv.Confirm(orderID)
 }
 
@@ -64,72 +66,91 @@ func pop(errs *[]error) error {
 	if len(*errs) == 0 {
 		return nil
 	}
+
 	err := (*errs)[0]
 	*errs = (*errs)[1:]
+
 	return err
 }
 
 func (this *fakePayments) Validate(_ context.Context, code string) error {
 	this.mu.Lock()
 	defer this.mu.Unlock()
+
 	this.codes = append(this.codes, code)
+
 	return pop(&this.validateErrors)
 }
 
 func (this *fakePayments) Charge(_ context.Context, orderID string, cents int64) error {
 	this.mu.Lock()
 	defer this.mu.Unlock()
+
 	if this.refuseCharge {
 		return temporal.NewNonRetryableApplicationError("card refused", "ChargeRefused", nil)
 	}
+
 	this.charged[orderID] = cents
+
 	return pop(&this.chargeErrors)
 }
 
 func (this *fakePayments) Refund(_ context.Context, orderID string) error {
 	this.mu.Lock()
 	defer this.mu.Unlock()
+
 	this.refunded = append(this.refunded, orderID)
+
 	return nil
 }
 
 func (this *fakePayments) SendConfirmation(_ context.Context, orderID string, _ []string, _ int64) error {
 	this.mu.Lock()
 	defer this.mu.Unlock()
+
 	this.notified = append(this.notified, orderID)
+
 	return this.notifyErr
 }
 
 func (this *fakeFlights) Hold(_ context.Context, requestID, _, orderID string, seats []string) error {
 	this.mu.Lock()
 	defer this.mu.Unlock()
+
 	this.requestIDs = append(this.requestIDs, requestID)
 	if err := this.inv.Hold(orderID, seats); err != nil {
 		return temporal.NewNonRetryableApplicationError(err.Error(), inventory.ErrTypeSeatsUnavailable, nil)
 	}
+
 	if len(this.holdErrors) > 0 {
 		err := this.holdErrors[0]
 		this.holdErrors = this.holdErrors[1:]
+
 		return err
 	}
+
 	return nil
 }
 
 func (this *fakeFlights) Release(_ context.Context, _, _, orderID string) error {
 	this.mu.Lock()
 	defer this.mu.Unlock()
+
 	this.inv.Release(orderID)
+
 	return nil
 }
 
 func (this *fakeFlights) seat(id string) inventory.Seat {
 	this.mu.Lock()
 	defer this.mu.Unlock()
+
 	for _, seat := range this.inv.Seats {
 		if seat.ID == id {
 			return seat
 		}
 	}
+
 	return inventory.Seat{}
 }
 
@@ -154,6 +175,7 @@ func (this *outcome) requireOK(t *testing.T) {
 func (this *outcome) requireError(t *testing.T, errType string) {
 	t.Helper()
 	require.True(t, this.done, "update did not finish")
+
 	var appErr *temporal.ApplicationError
 	require.ErrorAs(t, this.err, &appErr)
 	require.Equal(t, errType, appErr.Type())
@@ -172,6 +194,7 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	var suite testsuite.WorkflowTestSuite
+
 	logs := &bytes.Buffer{}
 	suite.SetLogger(sdklog.NewStructuredLogger(slog.New(
 		slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))))
@@ -186,6 +209,7 @@ func newHarness(t *testing.T) *harness {
 	}
 	h.env.SetStartTime(h.start)
 	h.env.RegisterActivity(&Activities{Flights: h.flights, Payments: h.pay, Notifier: h.pay})
+
 	return h
 }
 
@@ -195,34 +219,44 @@ func (this *harness) at(when time.Duration, do func()) {
 
 func (this *harness) selectAt(when time.Duration, seats ...string) *outcome {
 	result := &outcome{}
+
 	this.at(when, func() { this.env.UpdateWorkflow(UpdateSelectSeats, "", result, seats) })
+
 	return result
 }
 
 func (this *harness) bagsAt(when time.Duration, bags map[string]int) *outcome {
 	result := &outcome{}
+
 	this.at(when, func() { this.env.UpdateWorkflow(UpdateSelectBags, "", result, bags) })
+
 	return result
 }
 
 func (this *harness) payAt(when time.Duration, code string) *outcome {
 	result := &outcome{}
+
 	this.at(when, func() { this.env.UpdateWorkflow(UpdatePay, "", result, code) })
+
 	return result
 }
 
 // stateAt reads the state at a time; the result is filled in once run returns.
 func (this *harness) stateAt(when time.Duration) *State {
 	state := &State{}
+
 	this.at(when, func() { *state = this.state() })
+
 	return state
 }
 
 func (this *harness) state() State {
 	value, err := this.env.QueryWorkflow(QueryState)
 	require.NoError(this.t, err)
+
 	var state State
 	require.NoError(this.t, value.Get(&state))
+
 	return state
 }
 
@@ -232,8 +266,10 @@ func (this *harness) run() (State, time.Duration) {
 	this.env.ExecuteWorkflow(Workflow, this.in)
 	require.True(this.t, this.env.IsWorkflowCompleted())
 	require.NoError(this.t, this.env.GetWorkflowError())
+
 	var final State
 	require.NoError(this.t, this.env.GetWorkflowResult(&final))
+
 	return final, this.env.Now().Sub(this.start)
 }
 

@@ -24,6 +24,7 @@ func TestOrderStoryIsLogged(t *testing.T) {
 	} {
 		require.Contains(t, logs, want)
 	}
+
 	require.NotContains(t, logs, "73519", "payment codes must stay out of the logs")
 }
 
@@ -37,6 +38,7 @@ func TestExpiryIsLogged(t *testing.T) {
 // Temporal logs benign errors at debug, so real problems stand out.
 func TestExpectedErrorsAreBenign(t *testing.T) {
 	activities := &Activities{Payments: &fakePayments{validateErrors: []error{payment.ErrDeclined, errLostReply}}}
+
 	var declined *temporal.ApplicationError
 	require.ErrorAs(t, activities.ValidatePayment(t.Context(), me, code), &declined)
 	require.Equal(t, temporal.ApplicationErrorCategoryBenign, declined.Category())

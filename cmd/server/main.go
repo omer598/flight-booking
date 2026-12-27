@@ -38,10 +38,12 @@ func run() error {
 	if err != nil {
 		return errs.Wrapf(err, "settings")
 	}
+
 	logger, err := logging.New(os.Stderr, settings.Log.Level)
 	if err != nil {
 		return errs.Wrapf(err, "log.level")
 	}
+
 	slog.SetDefault(logger)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -61,6 +63,7 @@ func run() error {
 		return errs.Wrapf(err, "database.url")
 	}
 	defer closeFlights()
+
 	service := &booking.Service{
 		Client: temporalClient, Catalog: flights, TaskQueue: inventory.TaskQueue, HoldDuration: settings.Hold.Duration,
 		Payment: order.PaymentRules{
@@ -75,8 +78,8 @@ func run() error {
 		Handler:           api.NewHandler(service, web.Files, settings.Server.RequestTimeout),
 		ReadHeaderTimeout: settings.Server.ReadHeaderTimeout,
 	}
-	failed := make(chan error, 1)
-	go func() { failed <- safe.Call(server.ListenAndServe) }()
+
+	failed := safe.Go(server.ListenAndServe)
 	slog.Info("listening", "url", "http://"+server.Addr)
 
 	select {
@@ -84,11 +87,14 @@ func run() error {
 		return errs.Wrapf(err, "addr=%s", server.Addr)
 	case <-ctx.Done():
 	}
+
 	shutdown, cancel := context.WithTimeout(context.Background(), settings.Server.ShutdownTimeout)
 	defer cancel()
+
 	if err := server.Shutdown(shutdown); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return errs.Wrapf(err, "addr=%s", server.Addr)
 	}
+
 	return nil
 }
 
@@ -99,11 +105,14 @@ func openCatalog(ctx context.Context, database config.Database) (catalog.Source,
 		slog.Info("no database.url, selling the demo flights")
 		return catalog.Demo(), func() {}, nil
 	}
+
 	ctx, cancel := context.WithTimeout(ctx, database.ConnectTimeout)
 	defer cancel()
+
 	flights, err := postgres.Open(ctx, database.URL, catalog.Demo())
 	if err != nil {
 		return nil, nil, errs.Wrapf(err, "open")
 	}
+
 	return flights, flights.Close, nil
 }

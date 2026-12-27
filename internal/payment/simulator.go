@@ -22,11 +22,13 @@ func ValidCode(code string) bool {
 	if len(code) != CodeLength {
 		return false
 	}
+
 	for _, c := range []byte(code) {
 		if c < '0' || c > '9' {
 			return false
 		}
 	}
+
 	return true
 }
 
@@ -66,14 +68,17 @@ func (this Simulator) Validate(ctx context.Context, code string) error {
 	if !ValidCode(code) {
 		return ErrInvalidCode
 	}
+
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-time.After(this.Delay):
 	}
+
 	if rand.Float64() < this.FailureRate {
 		return ErrDeclined
 	}
+
 	return nil
 }
 
@@ -82,26 +87,33 @@ func (this Simulator) Validate(ctx context.Context, code string) error {
 func (this *Memory) Charge(_ context.Context, orderID string, cents int64) error {
 	this.mu.Lock()
 	defer this.mu.Unlock()
+
 	if made, ok := this.charges[orderID]; ok {
 		if made.cents != cents {
 			return fmt.Errorf("order %s was already charged %d cents, not %d", orderID, made.cents, cents)
 		}
+
 		return nil
 	}
+
 	if this.charges == nil {
 		this.charges = make(map[string]charge)
 	}
+
 	this.charges[orderID] = charge{cents: cents}
+
 	return nil
 }
 
 func (this *Memory) Refund(_ context.Context, orderID string) error {
 	this.mu.Lock()
 	defer this.mu.Unlock()
+
 	if made, ok := this.charges[orderID]; ok {
 		made.refunded = true
 		this.charges[orderID] = made
 	}
+
 	return nil
 }
 
@@ -109,9 +121,11 @@ func (this *Memory) Refund(_ context.Context, orderID string) error {
 func (this *Memory) Charged(orderID string) int64 {
 	this.mu.Lock()
 	defer this.mu.Unlock()
+
 	made := this.charges[orderID]
 	if made.refunded {
 		return 0
 	}
+
 	return made.cents
 }

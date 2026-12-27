@@ -24,9 +24,14 @@ func TestPanicBecomesInternalError(t *testing.T) {
 	server := httptest.NewServer(NewHandler(&panickingBooking{}, fstest.MapFS{}, 15*time.Second))
 	defer server.Close()
 
-	response, err := http.Get(server.URL + orderPath)
+	request, err := http.NewRequest("GET", server.URL+orderPath, nil)
 	require.NoError(t, err)
+	request.AddCookie(&http.Cookie{Name: ownerCookie, Value: ownerSecret})
+	response, err := http.DefaultClient.Do(request)
+	require.NoError(t, err)
+
 	defer response.Body.Close()
+
 	body, err := io.ReadAll(response.Body)
 	require.NoError(t, err)
 	require.Equal(t, 500, response.StatusCode)
@@ -35,7 +40,9 @@ func TestPanicBecomesInternalError(t *testing.T) {
 
 	response, err = http.Get(server.URL + "/api/flights")
 	require.NoError(t, err)
+
 	defer response.Body.Close()
+
 	require.Equal(t, 200, response.StatusCode, "the server must keep working")
 }
 
@@ -45,6 +52,7 @@ func TestPanicMidResponseCutsConnection(t *testing.T) {
 	aborts := func(name string, handler http.HandlerFunc) {
 		t.Run(name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
+
 			require.PanicsWithValue(t, http.ErrAbortHandler, func() {
 				withRecovery(handler).ServeHTTP(recorder, httptest.NewRequest("GET", "/", nil))
 			})
@@ -53,6 +61,7 @@ func TestPanicMidResponseCutsConnection(t *testing.T) {
 	}
 	aborts("after body", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("[1,"))
+
 		panic("late")
 	})
 	aborts("after status", func(w http.ResponseWriter, _ *http.Request) {

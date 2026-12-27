@@ -10,10 +10,14 @@ linters:
     - misspell
     - modernize
     - nilerr
+    - nlreturn # with wsl_v5: blank lines between the steps of a function
     - testifylint
     - unconvert
     - unparam
+    - wsl_v5
   settings:
+    nlreturn:
+      block-size: 2
     staticcheck:
       checks: ["all", "-ST1000", "-ST1003", "-ST1006", "-ST1016", "-ST1020", "-ST1021", "-ST1022"] # the defaults, and ST1006: receivers are named "this" here
   exclusions:

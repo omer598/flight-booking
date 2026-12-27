@@ -31,24 +31,32 @@ func Open(ctx context.Context, url string) (*Ledger, error) {
 	if err != nil {
 		return nil, errs.Wrapf(err, "connect")
 	}
+
 	if err := setUp(ctx, pool); err != nil {
 		pool.Close()
 		address := pool.Config().ConnConfig
+
 		return nil, errs.Wrapf(err, "host=%s database=%s", address.Host, address.Database)
 	}
+
 	return &Ledger{pool: pool}, nil
 }
 
 func (this *Ledger) Close() { this.pool.Close() }
 
 func setUp(ctx context.Context, pool *pgxpool.Pool) error {
-	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	createTables := func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", setupLock); err != nil {
 			return errs.Wrapf(err, "lock=%d", setupLock)
 		}
+
 		_, err := tx.Exec(ctx, schema)
+
 		return errs.Wrapf(err, "schema.sql")
-	})
+	}
+	err := pgx.BeginFunc(ctx, pool, createTables)
+
+	return err
 }
 
 // Charge takes the money. The order ID is the idempotency key, so repeating a
@@ -60,16 +68,22 @@ func (this *Ledger) Charge(ctx context.Context, orderID string, cents int64) err
 	if err != nil {
 		return errs.Wrapf(err, "order=%s cents=%d", orderID, cents)
 	}
+
 	if result.RowsAffected() == 1 {
 		return nil
 	}
+
 	var made int64
 	if err := this.pool.QueryRow(ctx, "SELECT cents FROM charges WHERE order_id = $1", orderID).Scan(&made); err != nil {
 		return errs.Wrapf(err, "order=%s cents=%d", orderID, cents)
 	}
+
 	if made != cents {
-		return errs.Wrapf(fmt.Errorf("already charged %d cents", made), "order=%s cents=%d", orderID, cents)
+		differentPrice := fmt.Errorf("already charged %d cents", made)
+
+		return errs.Wrapf(differentPrice, "order=%s cents=%d", orderID, cents)
 	}
+
 	return nil
 }
 
@@ -77,5 +91,6 @@ func (this *Ledger) Charge(ctx context.Context, orderID string, cents int64) err
 func (this *Ledger) Refund(ctx context.Context, orderID string) error {
 	_, err := this.pool.Exec(ctx,
 		"UPDATE charges SET refunded_at = now() WHERE order_id = $1 AND refunded_at IS NULL", orderID)
+
 	return errs.Wrapf(err, "order=%s", orderID)
 }

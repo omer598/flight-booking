@@ -13,15 +13,19 @@ import (
 
 func load(t *testing.T, file string, env map[string]string) (Config, error) {
 	t.Helper()
+
 	path := ""
 	if file != "" {
 		path = filepath.Join(t.TempDir(), "my.yaml")
 		require.NoError(t, os.WriteFile(path, []byte(file), 0o600))
 	}
+
 	t.Setenv(FileVariable, path)
+
 	for name, value := range env {
 		t.Setenv(name, value)
 	}
+
 	return Load()
 }
 
@@ -103,6 +107,7 @@ func TestAllMistakesAreNamedAtOnce(t *testing.T) {
 
 func TestMissingFile(t *testing.T) {
 	t.Setenv(FileVariable, "/nowhere.yaml")
+
 	_, err := Load()
 	require.ErrorContains(t, err, "/nowhere.yaml")
 }

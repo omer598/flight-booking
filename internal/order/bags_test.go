@@ -87,9 +87,11 @@ func TestBagsAreRefused(t *testing.T) {
 	h.run()
 
 	early.requireError(t, ErrTypeNoSeats)
+
 	for _, refused := range []*outcome{tooMany, unknown, negative} {
 		refused.requireError(t, inventory.ErrTypeInvalidRequest)
 	}
+
 	paying.requireError(t, ErrTypePaymentInProgress)
 	require.Equal(t, map[string]int{"cabin": 1}, state.Bags, "a refusal must change nothing")
 }

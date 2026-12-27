@@ -26,7 +26,9 @@ type problem struct {
 func (this *problem) Error() string { return this.Message }
 
 func badRequest(message string) error {
-	return &problem{status: http.StatusBadRequest, Code: inventory.ErrTypeInvalidRequest, Message: message}
+	invalid := &problem{status: http.StatusBadRequest, Code: inventory.ErrTypeInvalidRequest, Message: message}
+
+	return invalid
 }
 
 // statusByType lists the workflow errors that are safe to show to customers.
@@ -51,30 +53,42 @@ func toProblem(err error) *problem {
 		unavailable   *serviceerror.Unavailable
 		noWorker      *serviceerror.FailedPrecondition
 	)
+
 	switch {
 	case errors.As(err, &known):
 		return known
 	case errors.Is(err, booking.ErrOrderNotFound):
-		return &problem{status: http.StatusNotFound, Code: "OrderNotFound", Message: booking.ErrOrderNotFound.Error()}
+		orderNotFound := &problem{status: http.StatusNotFound, Code: "OrderNotFound", Message: booking.ErrOrderNotFound.Error()}
+
+		return orderNotFound
 	case errors.Is(err, catalog.ErrFlightNotFound):
-		return &problem{status: http.StatusNotFound, Code: order.ErrTypeFlightNotFound, Message: catalog.ErrFlightNotFound.Error()}
+		flightNotFound := &problem{status: http.StatusNotFound, Code: order.ErrTypeFlightNotFound, Message: catalog.ErrFlightNotFound.Error()}
+
+		return flightNotFound
 	case root != nil && statusByType[root.Type()] != 0:
-		p := &problem{status: statusByType[root.Type()], Code: root.Type(), Message: root.Message()}
+		refused := &problem{status: statusByType[root.Type()], Code: root.Type(), Message: root.Message()}
 		if root.Type() == inventory.ErrTypeSeatsUnavailable {
-			_ = root.Details(&p.Seats) // the message still names the seats
+			_ = root.Details(&refused.Seats) // the message still names the seats
 		}
-		return p
+
+		return refused
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &updateTimeout), errors.As(err, &deadline):
-		return &problem{
+		timeout := &problem{
 			status: http.StatusGatewayTimeout, Code: "Timeout",
 			Message: "This is taking longer than usual. Your request may still go through.",
 		}
+
+		return timeout
 	case errors.Is(err, catalog.ErrUnavailable), errors.As(err, &unavailable), errors.As(err, &noWorker):
-		return &problem{
+		notAvailable := &problem{
 			status: http.StatusServiceUnavailable, Code: "Unavailable",
 			Message: "Booking is unavailable right now. Please try again.",
 		}
+
+		return notAvailable
 	default:
-		return &problem{status: http.StatusInternalServerError, Code: "Internal", Message: "Something went wrong."}
+		internal := &problem{status: http.StatusInternalServerError, Code: "Internal", Message: "Something went wrong."}
+
+		return internal
 	}
 }

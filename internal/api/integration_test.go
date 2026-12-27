@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -53,10 +54,12 @@ func TestIntegration(t *testing.T) {
 		"unknown order":        {&payment.InMemory{}, 0, testUnknownOrder},
 		"order history replay": {&payment.InMemory{}, 0, testReplay},
 	}
+
 	n := 0
 	for name, tt := range tests {
 		n++
 		flight := catalog.Flight{ID: fmt.Sprintf("T%d", n), Cabins: []catalog.Cabin{{Name: "Economy", FirstRow: 1, LastRow: 1, SeatPriceCents: 10000}}}
+
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			tt.run(t, newSystem(t, ctx, c, flight, tt.payments, tt.hold))
@@ -75,6 +78,7 @@ func (this *slowOnce) Validate(ctx context.Context, code string) error {
 		<-ctx.Done()
 		return ctx.Err()
 	}
+
 	return nil
 }
 
@@ -85,10 +89,12 @@ type system struct {
 	payments order.Payments
 	worker   worker.Worker
 	url      string
+	browser  *http.Client // with the cookies of every order it created
 }
 
 func newSystem(t *testing.T, ctx context.Context, c client.Client, flight catalog.Flight, payments order.Payments, hold time.Duration) *system {
 	t.Helper()
+
 	s := &system{ctx: ctx, temporal: c, flight: flight, payments: payments}
 	s.startWorker(t)
 	t.Cleanup(func() { s.worker.Stop() })
@@ -97,11 +103,17 @@ func newSystem(t *testing.T, ctx context.Context, c client.Client, flight catalo
 	server := httptest.NewServer(NewHandler(service, fstest.MapFS{}, 15*time.Second))
 	t.Cleanup(server.Close)
 	s.url = server.URL
+	jar, err := cookiejar.New(nil)
+	require.NoError(t, err)
+
+	s.browser = &http.Client{Jar: jar}
+
 	return s
 }
 
 func (this *system) startWorker(t *testing.T) {
 	t.Helper()
+
 	this.worker = worker.New(this.temporal, this.flight.ID, worker.Options{})
 	this.worker.RegisterWorkflow(inventory.FlightWorkflow)
 	this.worker.RegisterWorkflowWithOptions(order.Workflow, workflow.RegisterOptions{Name: order.WorkflowName})
@@ -122,24 +134,30 @@ func (this *system) send(method, path string, body any) (reply, error) {
 	if err != nil {
 		return reply{}, err
 	}
+
 	request, err := http.NewRequestWithContext(this.ctx, method, this.url+path, bytes.NewReader(encoded))
 	if err != nil {
 		return reply{}, err
 	}
-	response, err := http.DefaultClient.Do(request)
+
+	response, err := this.browser.Do(request)
 	if err != nil {
 		return reply{}, err
 	}
 	defer response.Body.Close()
+
 	result := reply{status: response.StatusCode}
+
 	return result, json.NewDecoder(response.Body).Decode(&result)
 }
 
 func (this *system) call(t *testing.T, method, path string, body any, wantStatus int) reply {
 	t.Helper()
+
 	result, err := this.send(method, path, body)
 	require.NoError(t, err)
 	require.Equal(t, wantStatus, result.status, result.Error.Message)
+
 	return result
 }
 
@@ -147,6 +165,7 @@ func (this *system) newOrder(t *testing.T) string {
 	t.Helper()
 	created := this.call(t, "POST", "/api/orders", map[string]string{"flightId": this.flight.ID}, 201)
 	require.Equal(t, order.StatusCreated, created.Status)
+
 	return "/api/orders/" + created.OrderID
 }
 
@@ -162,33 +181,49 @@ func (this *system) pay(t *testing.T, path string, wantStatus int) reply {
 
 func (this *system) waitFor(t *testing.T, path string, status order.Status) reply {
 	t.Helper()
+
 	var last reply
+
 	require.Eventually(t, func() bool {
 		var err error
+
 		last, err = this.send("GET", path, nil)
+
 		return err == nil && last.Status == status
 	}, 30*time.Second, 50*time.Millisecond, "never became %s", status)
+
 	return last
 }
 
 func (this *system) seat(t *testing.T, id string) inventory.SeatStatus {
 	t.Helper()
+
 	response, err := http.Get(this.url + "/api/flights/" + this.flight.ID + "/seats")
 	require.NoError(t, err)
+
 	defer response.Body.Close()
+
 	var seats []seatView
 	require.NoError(t, json.NewDecoder(response.Body).Decode(&seats))
+
 	for _, seat := range seats {
 		if seat.ID == id {
 			return seat.Status
 		}
 	}
+
 	return ""
 }
 
 func testBooking(t *testing.T, s *system) {
 	path := s.newOrder(t)
 	held := s.selectSeats(t, path, 200, "1A", "1B")
+	stranger, err := http.Get(s.url + path)
+	require.NoError(t, err)
+
+	defer stranger.Body.Close()
+
+	require.Equal(t, 404, stranger.StatusCode)
 	require.WithinDuration(t, time.Now().Add(15*time.Minute), *held.ExpiresAt, 10*time.Second)
 	s.selectSeats(t, path, 200, "1B", "1C")
 	require.Equal(t, inventory.SeatAvailable, s.seat(t, "1A"))
@@ -223,8 +258,10 @@ func testRace(t *testing.T, s *system) {
 	for i := range paths {
 		paths[i] = s.newOrder(t)
 	}
+
 	replies := make([]reply, len(paths))
 	errs := make([]error, len(paths))
+
 	var wg sync.WaitGroup
 	for i, path := range paths {
 		wg.Go(func() {
@@ -234,16 +271,21 @@ func testRace(t *testing.T, s *system) {
 			})
 		})
 	}
+
 	wg.Wait()
+
 	won := 0
+
 	for i := range replies {
 		require.NoError(t, errs[i])
+
 		if replies[i].status == 200 {
 			won++
 		} else {
 			require.Equal(t, 409, replies[i].status)
 		}
 	}
+
 	require.Equal(t, 1, won)
 }
 
@@ -283,7 +325,9 @@ func testPaymentFailure(t *testing.T, s *system) {
 func testSlowPayment(t *testing.T, s *system) {
 	path := s.newOrder(t)
 	s.selectSeats(t, path, 200, "1A")
+
 	started := time.Now()
+
 	s.pay(t, path, 202)
 	final := s.waitFor(t, path, order.StatusConfirmed)
 	require.Equal(t, 2, final.PaymentAttempt)

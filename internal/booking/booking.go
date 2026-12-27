@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	"go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
@@ -49,7 +48,9 @@ func (this *Service) openFlight(ctx context.Context, flight catalog.Flight) erro
 	if err != nil {
 		return errs.Wrapf(err, "flight=%s", flight.ID)
 	}
+
 	this.opened.Store(flight.ID, true)
+
 	return nil
 }
 
@@ -57,41 +58,51 @@ func (this *Service) openFlight(ctx context.Context, flight catalog.Flight) erro
 // pages ask every second, and must keep working when the catalog does not.
 func (this *Service) Seats(ctx context.Context, flightID string) ([]inventory.Seat, error) {
 	var seats []inventory.Seat
+
 	err := this.query(ctx, inventory.WorkflowID(flightID), inventory.QuerySeats, &seats)
 	if !isNotFound(err) {
 		return seats, errs.Wrapf(err, "flight=%s", flightID)
 	}
+
 	flight, err := this.Catalog.Flight(ctx, flightID)
 	if err != nil {
 		return nil, errs.Wrapf(err, "flight=%s", flightID)
 	}
+
 	if err := this.openFlight(ctx, flight); err != nil {
 		return nil, errs.Wrapf(err, "flight=%s", flightID)
 	}
+
 	err = this.query(ctx, inventory.WorkflowID(flightID), inventory.QuerySeats, &seats)
+
 	return seats, errs.Wrapf(err, "flight=%s", flightID)
 }
 
-// CreateOrder returns once Temporal has recorded the order. It does not ask the
-// new workflow for its state, which is known, because a busy worker may take
-// seconds to get to it.
-func (this *Service) CreateOrder(ctx context.Context, flightID string) (order.State, error) {
+// CreateOrder starts an order under an ID that the caller has just made up. It
+// returns once Temporal has recorded the order. It does not ask the new workflow
+// for its state, which is known, because a busy worker may take seconds to get
+// to it.
+func (this *Service) CreateOrder(ctx context.Context, orderID, flightID string) (order.State, error) {
 	flight, err := this.Catalog.Flight(ctx, flightID)
 	if err != nil {
 		return order.State{}, errs.Wrapf(err, "flight=%s", flightID)
 	}
+
 	if _, ok := this.opened.Load(flight.ID); !ok {
 		if err := this.openFlight(ctx, flight); err != nil {
 			return order.State{}, errs.Wrapf(err, "flight=%s", flightID)
 		}
 	}
+
 	in := order.Input{
-		OrderID:      uuid.NewString(),
+		OrderID:      orderID,
 		FlightID:     flight.ID,
+		FlightNumber: flight.Number,
 		Fares:        flight.Fares,
 		HoldDuration: this.HoldDuration,
 		Payment:      this.Payment,
 	}
+
 	_, err = this.Client.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
 		ID:        order.WorkflowID(in.OrderID),
 		TaskQueue: this.TaskQueue,
@@ -99,15 +110,20 @@ func (this *Service) CreateOrder(ctx context.Context, flightID string) (order.St
 	if err != nil {
 		return order.State{}, errs.Wrapf(err, "input=%+v", in)
 	}
-	return order.NewState(in), nil
+
+	created := order.NewState(in)
+
+	return created, nil
 }
 
 func (this *Service) Order(ctx context.Context, orderID string) (order.State, error) {
 	var state order.State
+
 	err := this.query(ctx, order.WorkflowID(orderID), order.QueryState, &state)
 	if isNotFound(err) {
 		err = ErrOrderNotFound
 	}
+
 	return state, errs.Wrapf(err, "order=%s", orderID)
 }
 
@@ -132,7 +148,10 @@ func (this *Service) query(ctx context.Context, workflowID, name string, result 
 	if err != nil {
 		return errs.Wrapf(err, "workflow=%s query=%s", workflowID, name)
 	}
-	return errs.Wrapf(value.Get(result), "workflow=%s query=%s", workflowID, name)
+
+	err = value.Get(result)
+
+	return errs.Wrapf(err, "workflow=%s query=%s", workflowID, name)
 }
 
 func (this *Service) update(ctx context.Context, orderID, name string, arg any) (order.State, error) {
@@ -146,8 +165,10 @@ func (this *Service) update(ctx context.Context, orderID, name string, arg any) 
 	if err != nil {
 		return order.State{}, errs.Wrapf(err, "order=%s update=%s", orderID, name)
 	}
+
 	err = temporal.NewNonRetryableApplicationError(
 		"the order can no longer be changed: "+string(ended.Status), order.ErrTypeOrderClosed, nil)
+
 	return order.State{}, errs.Wrapf(err, "order=%s update=%s", orderID, name)
 }
 
@@ -161,8 +182,11 @@ func (this *Service) sendUpdate(ctx context.Context, orderID, name string, arg a
 	if err != nil {
 		return order.State{}, errs.Wrapf(err, "order=%s update=%s", orderID, name)
 	}
+
 	var state order.State
+
 	err = handle.Get(ctx, &state)
+
 	return state, errs.Wrapf(err, "order=%s update=%s", orderID, name)
 }
 

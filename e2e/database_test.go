@@ -24,25 +24,25 @@ func TestDatabase(t *testing.T) {
 	c.see("#flight-list", "Tel Aviv to London")
 
 	pgtest.Exec(t, url, `
-		INSERT INTO flights VALUES ('X1', '<b>Haifa</b>', 'Rome', now() + interval '1 day');
-		INSERT INTO cabins VALUES ('X1', 'First', 1, 1, 100000), ('X1', 'Economy', 12, 13, 5050);
-		INSERT INTO bags VALUES ('X1', 'surf "board"', 'Surfboard', 1234, 1)`)
+		INSERT INTO flights VALUES ('x-1', 'X1', '<b>Haifa</b>', 'Rome', now() + interval '1 day');
+		INSERT INTO cabins VALUES ('x-1', 'First', 1, 1, 100000), ('x-1', 'Economy', 12, 13, 5050);
+		INSERT INTO bags VALUES ('x-1', 'surf "board"', 'Surfboard', 1234, 1)`)
 	c.eval(`location.reload()`)
 	c.see("#flight-list", "<b>Haifa</b> to Rome")
 	c.see("#flight-list", "Seats from $50.50")
-	c.openFlight("X1")
+	c.openFlight("x-1")
 	c.take("12A")
 	c.click(`#bag-list button[aria-label="Add Surfboard"]`)
 	c.see("#total", "$62.84")
 
 	// The open order keeps its price; the next customer pays the new one.
-	pgtest.Exec(t, url, `UPDATE cabins SET seat_price_cents = 9900 WHERE flight_id = 'X1' AND name = 'Economy'`)
+	pgtest.Exec(t, url, `UPDATE cabins SET seat_price_cents = 9900 WHERE flight_id = 'x-1' AND name = 'Economy'`)
 	c.take("12B")
 	c.see("#total", "$113.34")
-	require.Equal(t, 9900, s.call(t, "GET", s.newOrder(t, "X1", "13A"), "", 200).TotalCents)
+	require.Equal(t, 9900, s.call(t, "GET", s.newOrder(t, "x-1", "13A"), "", 200).TotalCents)
 
 	database.Refuse(t, "flights")
-	require.Equal(t, "Unavailable", s.call(t, "POST", "/api/orders", `{"flightId":"X1"}`, 503).Error.Code)
+	require.Equal(t, "Unavailable", s.call(t, "POST", "/api/orders", `{"flightId":"x-1"}`, 503).Error.Code)
 	require.Equal(t, "Unavailable", s.call(t, "GET", "/api/flights", "", 503).Error.Code)
 	c.eval(`location.reload()`)
 	c.see("#route", "Flight X1")
@@ -51,7 +51,7 @@ func TestDatabase(t *testing.T) {
 	// A charge that cannot be recorded is not made. It waits for the database.
 	c.pay("12345")
 	s.worker.waitForLog(t, "ChargePayment")
-	require.Equal(t, "paying", s.call(t, "GET", c.path(), "", 200).Status)
+	require.Equal(t, "paying", c.order().Status)
 	database.Accept(t, "flights")
 	c.see("#status", "Confirmed")
 	require.Equal(t, 11334, pgtest.Count(t, url, "SELECT sum(cents) FROM charges WHERE refunded_at IS NULL"))
@@ -77,7 +77,7 @@ func TestWorkerDiesWhileCharging(t *testing.T) {
 			RETURN NULL;
 		END $$;
 		CREATE TRIGGER slow_audit AFTER INSERT ON charges FOR EACH ROW EXECUTE FUNCTION slow_audit()`)
-	order := s.newOrder(t, "LY315", "10A")
+	order := s.newOrder(t, london, "10A")
 	s.call(t, "POST", order+"/payment", goodCode, 202)
 	require.Eventually(t, func() bool {
 		return pgtest.Count(t, url, "SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'PgSleep'") == 1

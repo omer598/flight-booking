@@ -29,8 +29,9 @@ type TemporalFlights struct {
 }
 
 func (this *TemporalFlights) Hold(ctx context.Context, requestID, flightID, orderID string, seats []string) error {
-	return this.update(ctx, requestID, flightID, inventory.UpdateHold,
-		inventory.HoldRequest{OrderID: orderID, Seats: seats})
+	request := inventory.HoldRequest{OrderID: orderID, Seats: seats}
+
+	return this.update(ctx, requestID, flightID, inventory.UpdateHold, request)
 }
 
 func (this *TemporalFlights) Release(ctx context.Context, requestID, flightID, orderID string) error {
@@ -47,27 +48,35 @@ func (this *TemporalFlights) update(ctx context.Context, requestID, flightID, na
 		return errs.Wrapf(err, "request=%s flight=%s update=%s", requestID, flightID, name)
 	}
 	defer leave()
-	err = this.send(ctx, client.UpdateWorkflowOptions{
+
+	options := client.UpdateWorkflowOptions{
 		WorkflowID:   inventory.WorkflowID(flightID),
 		UpdateID:     requestID, // the server runs a repeated ID only once
 		UpdateName:   name,
 		Args:         []any{arg},
 		WaitForStage: client.WorkflowUpdateStageCompleted,
-	})
+	}
+
+	err = this.send(ctx, options)
 	if _, ok := errors.AsType[*serviceerror.NotFound](err); ok {
 		// No cause: it would become the innermost error, the one customers see.
 		err = temporal.NewNonRetryableApplicationError("unknown flight "+flightID, ErrTypeFlightNotFound, nil)
 	}
+
 	return errs.Wrapf(err, "request=%s flight=%s update=%s arg=%+v", requestID, flightID, name, arg)
 }
 
 // enter waits for a place in the flight's queue. The caller must call leave.
 func (this *TemporalFlights) enter(ctx context.Context, flightID string) (leave func(), err error) {
-	value, _ := this.places.LoadOrStore(flightID, make(chan struct{}, cmp.Or(this.MaxUpdates, DefaultUpdatesPerFlight)))
+	size := cmp.Or(this.MaxUpdates, DefaultUpdatesPerFlight)
+	value, _ := this.places.LoadOrStore(flightID, make(chan struct{}, size))
 	places := value.(chan struct{})
+
 	select {
 	case places <- struct{}{}:
-		return func() { <-places }, nil
+		leave = func() { <-places }
+
+		return leave, nil
 	case <-ctx.Done():
 		return nil, errs.Wrapf(ctx.Err(), "flight=%s", flightID)
 	}
@@ -78,5 +87,8 @@ func (this *TemporalFlights) send(ctx context.Context, options client.UpdateWork
 	if err != nil {
 		return errs.Wrapf(err, "workflow=%s", options.WorkflowID)
 	}
-	return errs.Wrapf(handle.Get(ctx, nil), "workflow=%s", options.WorkflowID)
+
+	err = handle.Get(ctx, nil)
+
+	return errs.Wrapf(err, "workflow=%s", options.WorkflowID)
 }

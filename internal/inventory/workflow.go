@@ -41,57 +41,75 @@ func WorkflowID(flightID string) string { return "flight-" + flightID }
 // It knows nothing about hold timeouts: each order owns its own timer and asks
 // for a release when it expires.
 func FlightWorkflow(ctx workflow.Context, inv Inventory) error {
-	if err := workflow.SetQueryHandler(ctx, QuerySeats, func() ([]Seat, error) {
-		return inv.Seats, nil
-	}); err != nil {
-		return errs.Wrapf(err, "query=%s", QuerySeats)
-	}
-
-	// The validator turns away a doomed request before it is written to history.
-	if err := workflow.SetUpdateHandlerWithOptions(ctx, UpdateHold,
-		func(_ workflow.Context, req HoldRequest) error {
-			return errs.Wrapf(toAppError(inv.Hold(req.OrderID, req.Seats)), "order=%s seats=%v", req.OrderID, req.Seats)
-		},
-		workflow.UpdateHandlerOptions{
-			Validator: func(req HoldRequest) error {
-				return errs.Wrapf(toAppError(inv.CheckHold(req.OrderID, req.Seats)), "order=%s seats=%v", req.OrderID, req.Seats)
-			},
-		},
-	); err != nil {
-		return errs.Wrapf(err, "update=%s", UpdateHold)
-	}
-
-	if err := workflow.SetUpdateHandler(ctx, UpdateRelease,
-		func(_ workflow.Context, orderID string) error {
-			inv.Release(orderID)
-			return nil
-		},
-	); err != nil {
-		return errs.Wrapf(err, "update=%s", UpdateRelease)
-	}
-
-	if err := workflow.SetUpdateHandler(ctx, UpdateConfirm,
-		func(_ workflow.Context, orderID string) error {
-			return errs.Wrapf(toAppError(inv.Confirm(orderID)), "order=%s", orderID)
-		},
-	); err != nil {
-		return errs.Wrapf(err, "update=%s", UpdateConfirm)
+	if err := registerHandlers(ctx, &inv); err != nil {
+		return errs.Wrapf(err, "seats=%d", len(inv.Seats))
 	}
 
 	// History grows with every update. When the server says it is getting long,
 	// start over with an empty history and carry the seats across.
-	if err := workflow.Await(ctx, func() bool {
+	historyIsLong := func() bool {
 		return workflow.GetInfo(ctx).GetContinueAsNewSuggested() && workflow.AllHandlersFinished(ctx)
-	}); err != nil {
+	}
+	if err := workflow.Await(ctx, historyIsLong); err != nil {
 		return err // a cancellation, which Temporal must see as it is
 	}
-	return workflow.NewContinueAsNewError(ctx, FlightWorkflow, inv)
+
+	startOver := workflow.NewContinueAsNewError(ctx, FlightWorkflow, inv)
+
+	return startOver
+}
+
+func registerHandlers(ctx workflow.Context, inv *Inventory) error {
+	seats := func() ([]Seat, error) {
+		return inv.Seats, nil
+	}
+	if err := workflow.SetQueryHandler(ctx, QuerySeats, seats); err != nil {
+		return errs.Wrapf(err, "query=%s", QuerySeats)
+	}
+
+	// The validator turns away a doomed request before it is written to history.
+	checkHold := func(req HoldRequest) error {
+		err := inv.CheckHold(req.OrderID, req.Seats)
+
+		return errs.Wrapf(toAppError(err), "order=%s seats=%v", req.OrderID, req.Seats)
+	}
+	hold := func(_ workflow.Context, req HoldRequest) error {
+		err := inv.Hold(req.OrderID, req.Seats)
+
+		return errs.Wrapf(toAppError(err), "order=%s seats=%v", req.OrderID, req.Seats)
+	}
+	holdOptions := workflow.UpdateHandlerOptions{Validator: checkHold}
+
+	if err := workflow.SetUpdateHandlerWithOptions(ctx, UpdateHold, hold, holdOptions); err != nil {
+		return errs.Wrapf(err, "update=%s", UpdateHold)
+	}
+
+	release := func(_ workflow.Context, orderID string) error {
+		inv.Release(orderID)
+
+		return nil
+	}
+	if err := workflow.SetUpdateHandler(ctx, UpdateRelease, release); err != nil {
+		return errs.Wrapf(err, "update=%s", UpdateRelease)
+	}
+
+	confirm := func(_ workflow.Context, orderID string) error {
+		err := inv.Confirm(orderID)
+
+		return errs.Wrapf(toAppError(err), "order=%s", orderID)
+	}
+	if err := workflow.SetUpdateHandler(ctx, UpdateConfirm, confirm); err != nil {
+		return errs.Wrapf(err, "update=%s", UpdateConfirm)
+	}
+
+	return nil
 }
 
 // toAppError gives domain errors a stable type that survives the trip to the
 // client. They are final answers, so retrying them is pointless.
 func toAppError(err error) error {
 	var unavailable *SeatsUnavailableError
+
 	switch {
 	case err == nil:
 		return nil
@@ -109,7 +127,10 @@ func toAppError(err error) error {
 // benign errors are expected in normal use, so Temporal does not log them as
 // failures.
 func benign(err error, errType string, details ...any) error {
-	return temporal.NewApplicationErrorWithOptions(err.Error(), errType, temporal.ApplicationErrorOptions{
+	options := temporal.ApplicationErrorOptions{
 		NonRetryable: true, Category: temporal.ApplicationErrorCategoryBenign, Details: details,
-	})
+	}
+	appErr := temporal.NewApplicationErrorWithOptions(err.Error(), errType, options)
+
+	return appErr
 }

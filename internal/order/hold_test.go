@@ -40,7 +40,9 @@ func TestSelectingSeatsStartsTimer(t *testing.T) {
 func TestHoldExpiresAndReleasesSeats(t *testing.T) {
 	h := newHarness(t)
 	h.selectAt(time.Minute, "4A")
+
 	var before inventory.Seat
+
 	h.at(16*time.Minute-time.Second, func() { before = h.flights.seat("4A") })
 	final, ended := h.run()
 
@@ -57,7 +59,9 @@ func TestChangingSeatsRestartsTimer(t *testing.T) {
 	h := newHarness(t)
 	h.selectAt(0+time.Second, "4A", "4B")
 	h.selectAt(10*time.Minute, "4A")
+
 	var dropped inventory.Seat
+
 	h.at(11*time.Minute, func() { dropped = h.flights.seat("4B") })
 	_, ended := h.run()
 
@@ -95,7 +99,9 @@ func TestDroppingAllSeatsStopsTimer(t *testing.T) {
 	h.selectAt(time.Minute, "4A")
 	dropped := h.selectAt(10 * time.Minute)
 	state := h.stateAt(11 * time.Minute)
+
 	var seat inventory.Seat
+
 	h.at(11*time.Minute, func() { seat = h.flights.seat("4A") })
 	h.selectAt(20*time.Minute, "4B")
 	_, ended := h.run()
@@ -124,14 +130,17 @@ func TestHoldIsRetriedUntilAnswered(t *testing.T) {
 	for range 8 {
 		h.flights.holdErrors = append(h.flights.holdErrors, errLostReply)
 	}
+
 	selected := h.selectAt(time.Second, "4A")
 	h.run()
 
 	selected.requireOK(t)
 	require.Len(t, h.flights.requestIDs, 9)
+
 	for _, id := range h.flights.requestIDs {
 		require.Equal(t, h.flights.requestIDs[0], id)
 	}
+
 	require.Equal(t, inventory.SeatAvailable, h.flights.seat("4A").Status)
 }
 
@@ -157,7 +166,9 @@ func TestChangesAreAppliedInOrder(t *testing.T) {
 	first := h.selectAt(time.Minute, "4A")
 	second := h.selectAt(time.Minute, "4B")
 	state := h.stateAt(2 * time.Minute)
+
 	var seat inventory.Seat
+
 	h.at(2*time.Minute, func() { seat = h.flights.seat("4A") })
 	h.run()
 
@@ -185,6 +196,7 @@ func TestDeadlineCountsEvenIfTimerIsLate(t *testing.T) {
 	o := &order{state: State{Status: StatusHeld}, deadline: deadline}
 
 	require.NoError(t, o.checkOpenAt(deadline.Add(-time.Nanosecond)))
+
 	for _, arrived := range []time.Time{deadline, deadline.Add(time.Hour)} {
 		require.Equal(t, ErrTypeOrderClosed, errs.Root(o.checkOpenAt(arrived)).Type())
 		require.Equal(t, ErrTypeOrderClosed, errs.Root(o.checkPayable("12345", arrived)).Type())
@@ -215,6 +227,7 @@ func TestLateRequestsAreRefusedBeforeTimerFires(t *testing.T) {
 	for name, request := range requests {
 		t.Run(name, func(t *testing.T) {
 			var suite testsuite.WorkflowTestSuite
+
 			env := suite.NewTestWorkflowEnvironment()
 			env.ExecuteWorkflow(func(ctx workflow.Context) (string, error) {
 				o := &order{
@@ -222,12 +235,15 @@ func TestLateRequestsAreRefusedBeforeTimerFires(t *testing.T) {
 					lock:     workflow.NewMutex(ctx),
 					deadline: workflow.Now(ctx),
 				}
+
 				root := errs.Root(request(o, ctx))
 				if root == nil {
 					return "accepted", nil
 				}
+
 				return root.Type(), nil
 			})
+
 			var answer string
 			require.NoError(t, env.GetWorkflowResult(&answer))
 			require.Equal(t, ErrTypeOrderClosed, answer)

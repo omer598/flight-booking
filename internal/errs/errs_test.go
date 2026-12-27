@@ -50,6 +50,7 @@ func TestWrapfKeepsTemporalBehavior(t *testing.T) {
 func TestRootIsTheOriginalError(t *testing.T) {
 	root := Root(Wrapf(Wrapf(seatTaken(), "inner"), "outer"))
 	require.Equal(t, "seat taken", root.Message())
+
 	var seats []string
 	require.NoError(t, root.Details(&seats))
 	require.Equal(t, []string{"4A"}, seats)

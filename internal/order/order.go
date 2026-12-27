@@ -56,6 +56,7 @@ const (
 type Input struct {
 	OrderID      string        `json:"orderId"`
 	FlightID     string        `json:"flightId"`
+	FlightNumber string        `json:"flightNumber"`
 	Fares        catalog.Fares `json:"fares"`        // a copy, so later price changes do not touch this order
 	HoldDuration time.Duration `json:"holdDuration"` // DefaultHoldDuration when zero
 	Payment      PaymentRules  `json:"payment"`      // DefaultPaymentRules where zero
@@ -74,28 +75,33 @@ func (this Input) withDefaults() Input {
 	if this.HoldDuration <= 0 {
 		this.HoldDuration = DefaultHoldDuration
 	}
+
 	if this.Payment.MaxAttempts <= 0 {
 		this.Payment.MaxAttempts = DefaultPaymentRules.MaxAttempts
 	}
+
 	if this.Payment.ValidationTimeout <= 0 {
 		this.Payment.ValidationTimeout = DefaultPaymentRules.ValidationTimeout
 	}
+
 	if this.Payment.RetryPause <= 0 {
 		this.Payment.RetryPause = DefaultPaymentRules.RetryPause
 	}
+
 	return this
 }
 
 // State is what the customer sees.
 type State struct {
-	OrderID    string         `json:"orderId"`
-	FlightID   string         `json:"flightId"`
-	Status     Status         `json:"status"`
-	Seats      []string       `json:"seats"`
-	Bags       map[string]int `json:"bags"` // how many of each bag ID
-	TotalCents int64          `json:"totalCents"`
-	ExpiresAt  *time.Time     `json:"expiresAt,omitempty"` // set while the timer is running
-	Message    string         `json:"message"`
+	OrderID      string         `json:"orderId"`
+	FlightID     string         `json:"flightId"`
+	FlightNumber string         `json:"flightNumber"`
+	Status       Status         `json:"status"`
+	Seats        []string       `json:"seats"`
+	Bags         map[string]int `json:"bags"` // how many of each bag ID
+	TotalCents   int64          `json:"totalCents"`
+	ExpiresAt    *time.Time     `json:"expiresAt,omitempty"` // set while the timer is running
+	Message      string         `json:"message"`
 
 	PaymentAttempt     int `json:"paymentAttempt"` // 0 until the customer pays
 	MaxPaymentAttempts int `json:"maxPaymentAttempts"`
@@ -105,11 +111,22 @@ type State struct {
 
 // NewState returns the state every order starts in.
 func NewState(in Input) State {
-	return State{
-		OrderID: in.OrderID, FlightID: in.FlightID,
-		Status: StatusCreated, Seats: []string{}, Bags: map[string]int{}, Message: "Choose your seats.",
-		MaxPaymentAttempts: in.withDefaults().Payment.MaxAttempts, Fares: in.Fares,
+	rules := in.withDefaults().Payment
+	created := State{
+		OrderID:      in.OrderID,
+		FlightID:     in.FlightID,
+		FlightNumber: in.FlightNumber,
+
+		Status:  StatusCreated,
+		Message: "Choose your seats.",
+		Seats:   []string{},
+		Bags:    map[string]int{},
+
+		MaxPaymentAttempts: rules.MaxAttempts,
+		Fares:              in.Fares,
 	}
+
+	return created
 }
 
 // WorkflowID returns the ID of the workflow that runs an order.
@@ -118,7 +135,10 @@ func WorkflowID(orderID string) string { return "order-" + orderID }
 // newError reports something a customer did wrong. Such errors are expected, so
 // they are marked benign, which keeps Temporal from logging them as failures.
 func newError(errType, message string) error {
-	return temporal.NewApplicationErrorWithOptions(message, errType, temporal.ApplicationErrorOptions{
+	options := temporal.ApplicationErrorOptions{
 		NonRetryable: true, Category: temporal.ApplicationErrorCategoryBenign,
-	})
+	}
+	refusal := temporal.NewApplicationErrorWithOptions(message, errType, options)
+
+	return refusal
 }

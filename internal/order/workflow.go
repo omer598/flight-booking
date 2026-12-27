@@ -18,6 +18,7 @@ import (
 // an expired hold are normal results, reported in State and not as an error.
 func Workflow(ctx workflow.Context, in Input) (State, error) {
 	in = in.withDefaults()
+
 	o := &order{
 		in:       in,
 		lock:     workflow.NewMutex(ctx),
@@ -37,6 +38,7 @@ func Workflow(ctx workflow.Context, in Input) (State, error) {
 	work, _ := workflow.NewDisconnectedContext(ctx)
 
 	o.waitWhileOpen(ctx, work)
+
 	if o.state.Status == StatusPaying {
 		o.pay(work)
 	}
@@ -45,8 +47,10 @@ func Workflow(ctx workflow.Context, in Input) (State, error) {
 	if err := workflow.Await(work, func() bool { return workflow.AllHandlersFinished(work) }); err != nil {
 		return State{}, errs.Wrapf(err, "input=%+v", in)
 	}
+
 	logger.Info("order ended", "status", o.state.Status, "seats", o.state.Seats, "bags", o.state.Bags,
 		"cents", o.state.TotalCents, "paymentAttempts", o.state.PaymentAttempt)
+
 	return o.state, nil
 }
 
@@ -64,39 +68,49 @@ type order struct {
 }
 
 func (this *order) registerHandlers(ctx workflow.Context) error {
-	if err := workflow.SetQueryHandler(ctx, QueryState, func() (State, error) {
+	currentState := func() (State, error) {
 		return this.state, nil
-	}); err != nil {
+	}
+	if err := workflow.SetQueryHandler(ctx, QueryState, currentState); err != nil {
 		return errs.Wrapf(err, "query=%s", QueryState)
 	}
-	if err := workflow.SetUpdateHandlerWithOptions(ctx, UpdateSelectSeats, this.selectSeats,
-		workflow.UpdateHandlerOptions{
-			Validator: func(seats []string) error {
-				return errs.Wrapf(this.checkOpen(), "order=%s seats=%v", this.in.OrderID, seats)
-			},
-		}); err != nil {
+
+	checkSeats := func(seats []string) error {
+		err := this.checkOpen()
+
+		return errs.Wrapf(err, "order=%s seats=%v", this.in.OrderID, seats)
+	}
+	seatOptions := workflow.UpdateHandlerOptions{Validator: checkSeats}
+
+	if err := workflow.SetUpdateHandlerWithOptions(ctx, UpdateSelectSeats, this.selectSeats, seatOptions); err != nil {
 		return errs.Wrapf(err, "update=%s", UpdateSelectSeats)
 	}
-	if err := workflow.SetUpdateHandlerWithOptions(ctx, UpdateSelectBags, this.selectBags,
-		workflow.UpdateHandlerOptions{
-			Validator: func(bags map[string]int) error {
-				return errs.Wrapf(this.checkOpen(), "order=%s bags=%v", this.in.OrderID, bags)
-			},
-		}); err != nil {
+
+	checkBags := func(bags map[string]int) error {
+		err := this.checkOpen()
+
+		return errs.Wrapf(err, "order=%s bags=%v", this.in.OrderID, bags)
+	}
+	bagOptions := workflow.UpdateHandlerOptions{Validator: checkBags}
+
+	if err := workflow.SetUpdateHandlerWithOptions(ctx, UpdateSelectBags, this.selectBags, bagOptions); err != nil {
 		return errs.Wrapf(err, "update=%s", UpdateSelectBags)
 	}
-	err := workflow.SetUpdateHandlerWithOptions(ctx, UpdatePay, this.startPayment,
-		workflow.UpdateHandlerOptions{
-			// A change in progress may still give the order seats, so only the
-			// handler, which waits for it, can tell whether there are any.
-			Validator: func(code string) error {
-				err := this.checkOpen()
-				if !payment.ValidCode(code) {
-					err = newError(ErrTypeInvalidCode, payment.ErrInvalidCode.Error())
-				}
-				return errs.Wrapf(err, "order=%s", this.in.OrderID)
-			},
-		})
+
+	// A change in progress may still give the order seats, so only the handler,
+	// which waits for it, can tell whether there are any.
+	checkCode := func(code string) error {
+		err := this.checkOpen()
+		if !payment.ValidCode(code) {
+			err = newError(ErrTypeInvalidCode, payment.ErrInvalidCode.Error())
+		}
+
+		return errs.Wrapf(err, "order=%s", this.in.OrderID)
+	}
+	payOptions := workflow.UpdateHandlerOptions{Validator: checkCode}
+
+	err := workflow.SetUpdateHandlerWithOptions(ctx, UpdatePay, this.startPayment, payOptions)
+
 	return errs.Wrapf(err, "update=%s", UpdatePay)
 }
 
@@ -105,9 +119,13 @@ func (this *order) registerHandlers(ctx workflow.Context) error {
 func (this *order) waitWhileOpen(ctx, work workflow.Context) {
 	for this.state.Status.Open() {
 		deadline := this.deadline
-		changed, err := workflow.AwaitWithTimeout(ctx, deadline.Sub(workflow.Now(ctx)), func() bool {
+
+		timeLeft := deadline.Sub(workflow.Now(ctx))
+		orderChanged := func() bool {
 			return !this.deadline.Equal(deadline) || !this.state.Status.Open()
-		})
+		}
+
+		changed, err := workflow.AwaitWithTimeout(ctx, timeLeft, orderChanged)
 		if changed {
 			continue
 		}
@@ -115,6 +133,7 @@ func (this *order) waitWhileOpen(ctx, work workflow.Context) {
 		// A change may be in progress. Let it finish: if it succeeds, there is
 		// a new deadline and the order lives on.
 		_ = this.lock.Lock(work)
+
 		switch {
 		case !this.state.Status.Open():
 		case err != nil:
@@ -122,6 +141,7 @@ func (this *order) waitWhileOpen(ctx, work workflow.Context) {
 		case this.deadline.Equal(deadline):
 			this.close(work, StatusExpired, "Time ran out, so your seats were released. You were not charged.")
 		}
+
 		this.lock.Unlock()
 	}
 }
@@ -139,13 +159,16 @@ func (this *order) selectSeats(ctx workflow.Context, seats []string) (State, err
 	if err := this.checkOpenAt(arrived); err != nil {
 		return State{}, errs.Wrapf(err, "order=%s seats=%v", this.in.OrderID, seats)
 	}
+
 	if sameSeats(this.state.Seats, seats) {
 		return this.state, nil
 	}
+
 	for _, seat := range seats {
 		if _, ok := this.in.Fares.SeatPrice(seat); !ok {
-			return State{}, errs.Wrapf(newError(inventory.ErrTypeInvalidRequest, "unknown seat "+seat),
-				"order=%s seats=%v", this.in.OrderID, seats)
+			unknownSeat := newError(inventory.ErrTypeInvalidRequest, "unknown seat "+seat)
+
+			return State{}, errs.Wrapf(unknownSeat, "order=%s seats=%v", this.in.OrderID, seats)
 		}
 	}
 
@@ -153,6 +176,7 @@ func (this *order) selectSeats(ctx workflow.Context, seats []string) (State, err
 		if err := this.releaseSeats(ctx); err != nil {
 			return State{}, errs.Wrapf(err, "order=%s seats=%v", this.in.OrderID, seats)
 		}
+
 		this.state.Status = StatusCreated
 		this.state.Message = "Choose your seats."
 	} else {
@@ -161,23 +185,29 @@ func (this *order) selectSeats(ctx workflow.Context, seats []string) (State, err
 		if err != nil {
 			return State{}, errs.Wrapf(applicationError(err), "order=%s seats=%v", this.in.OrderID, seats)
 		}
+
 		this.state.Status = StatusHeld
 		this.state.Message = "Your seats are held. Pay before the timer runs out."
 	}
 
 	this.state.Seats = append([]string{}, seats...)
+
 	bags := this.in.Fares.TrimBags(this.state.Bags, len(seats))
 	if len(seats) > 0 && !maps.Equal(bags, this.state.Bags) {
 		this.state.Message += " You have fewer seats, so some bags were removed."
 	}
+
 	this.setBags(bags)
 	this.deadline = workflow.Now(ctx).Add(this.in.HoldDuration)
+
 	this.state.ExpiresAt = nil
 	if this.state.Status == StatusHeld {
 		expiresAt := this.deadline
 		this.state.ExpiresAt = &expiresAt
 	}
+
 	workflow.GetLogger(ctx).Info("seats selected", "seats", this.state.Seats, "expiresAt", this.deadline)
+
 	return this.state, nil
 }
 
@@ -193,8 +223,11 @@ func (this *order) selectBags(ctx workflow.Context, bags map[string]int) (State,
 	if err := this.checkBags(bags, arrived); err != nil {
 		return State{}, errs.Wrapf(err, "order=%s bags=%v", this.in.OrderID, bags)
 	}
-	this.setBags(this.in.Fares.TrimBags(bags, len(this.state.Seats))) // drops zeros
+
+	withoutZeros := this.in.Fares.TrimBags(bags, len(this.state.Seats))
+	this.setBags(withoutZeros)
 	workflow.GetLogger(ctx).Info("bags selected", "bags", this.state.Bags, "cents", this.state.TotalCents)
+
 	return this.state, nil
 }
 
@@ -202,12 +235,15 @@ func (this *order) checkBags(bags map[string]int, arrived time.Time) error {
 	if err := this.checkOpenAt(arrived); err != nil {
 		return err
 	}
+
 	if this.state.Status == StatusCreated {
 		return newError(ErrTypeNoSeats, "choose seats before adding bags")
 	}
+
 	if err := this.in.Fares.CheckBags(bags, len(this.state.Seats)); err != nil {
 		return newError(inventory.ErrTypeInvalidRequest, err.Error())
 	}
+
 	return nil
 }
 
@@ -223,6 +259,7 @@ func (this *order) close(ctx workflow.Context, status Status, message string) {
 			workflow.GetLogger(ctx).Error("could not release seats", "error", err)
 		}
 	}
+
 	this.state.Status = status
 	this.state.Message = message
 	this.state.Seats = []string{}
@@ -233,6 +270,7 @@ func (this *order) close(ctx workflow.Context, status Status, message string) {
 func (this *order) releaseSeats(ctx workflow.Context) error {
 	err := workflow.ExecuteActivity(untilAnswered(ctx), activities.ReleaseSeats,
 		this.in.FlightID, this.in.OrderID).Get(ctx, nil)
+
 	return errs.Wrapf(applicationError(err), "flight=%s order=%s", this.in.FlightID, this.in.OrderID)
 }
 
@@ -242,9 +280,11 @@ func (this *order) checkOpenAt(arrived time.Time) error {
 	if err := this.checkOpen(); err != nil {
 		return err
 	}
+
 	if !arrived.Before(this.deadline) {
 		return newError(ErrTypeOrderClosed, "time ran out, so the order can no longer be changed")
 	}
+
 	return nil
 }
 
@@ -252,9 +292,11 @@ func (this *order) checkOpen() error {
 	if this.state.Status == StatusPaying {
 		return newError(ErrTypePaymentInProgress, "a payment is already in progress")
 	}
+
 	if !this.state.Status.Open() {
 		return newError(ErrTypeOrderClosed, "the order can no longer be changed: "+string(this.state.Status))
 	}
+
 	return nil
 }
 
@@ -264,10 +306,13 @@ var activities *Activities
 // untilAnswered retries a request to the flight until it gets a definite
 // answer. Giving up earlier could leave seats held that nobody would release.
 func untilAnswered(ctx workflow.Context) workflow.Context {
-	return workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+	options := workflow.ActivityOptions{
 		StartToCloseTimeout: 10 * time.Second,
 		RetryPolicy:         &temporal.RetryPolicy{InitialInterval: time.Second, MaximumInterval: 30 * time.Second},
-	})
+	}
+	reliable := workflow.WithActivityOptions(ctx, options)
+
+	return reliable
 }
 
 // applicationError unwraps the error an activity returned, so that callers of
@@ -276,9 +321,13 @@ func applicationError(err error) error {
 	if appErr, ok := errors.AsType[*temporal.ApplicationError](err); ok {
 		return appErr
 	}
+
 	return err
 }
 
 func sameSeats(a, b []string) bool {
-	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
+	sortedA := slices.Sorted(slices.Values(a))
+	sortedB := slices.Sorted(slices.Values(b))
+
+	return slices.Equal(sortedA, sortedB)
 }

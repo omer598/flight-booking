@@ -14,5 +14,9 @@ func New(w io.Writer, level string) (*slog.Logger, error) {
 	if err := minimum.UnmarshalText([]byte(level)); err != nil {
 		return nil, fmt.Errorf("log level %q: %w", level, err)
 	}
-	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: minimum})), nil
+
+	handler := slog.NewTextHandler(w, &slog.HandlerOptions{Level: minimum})
+	logger := slog.New(handler)
+
+	return logger, nil
 }

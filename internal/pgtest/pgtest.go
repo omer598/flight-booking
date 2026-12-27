@@ -27,6 +27,7 @@ type Server struct {
 // Temporal CLI, a missing Docker is a failure, not a skip.
 func Start(t *testing.T) *Server {
 	t.Helper()
+
 	s := &Server{}
 	s.container = docker(t, "run", "--detach", "--env", "POSTGRES_PASSWORD=test",
 		"--publish", "127.0.0.1::5432", "--tmpfs", "/var/lib/postgresql/data", image, "-c", "fsync=off")
@@ -37,19 +38,24 @@ func Start(t *testing.T) *Server {
 		if err != nil {
 			return false
 		}
+
 		return conn.Close(context.Background()) == nil
 	}, 60*time.Second, 100*time.Millisecond, "PostgreSQL did not start")
+
 	return s
 }
 
 func (this *Server) url(database string) string {
-	return fmt.Sprintf("postgres://postgres:test@%s/%s?connect_timeout=2", this.address, database)
+	url := fmt.Sprintf("postgres://postgres:test@%s/%s?connect_timeout=2", this.address, database)
+
+	return url
 }
 
 // NewDatabase creates an empty database and returns its URL.
 func (this *Server) NewDatabase(t *testing.T, name string) string {
 	t.Helper()
 	Exec(t, this.url("postgres"), "CREATE DATABASE "+pgx.Identifier{name}.Sanitize())
+
 	return this.url(name)
 }
 
@@ -75,9 +81,12 @@ func (this *Server) Accept(t *testing.T, name string) {
 // Exec runs SQL statements, as an operator with psql would.
 func Exec(t *testing.T, url, sql string) {
 	t.Helper()
+
 	conn, err := pgx.Connect(t.Context(), url)
 	require.NoError(t, err)
+
 	defer func() { require.NoError(t, conn.Close(context.Background())) }()
+
 	_, err = conn.Exec(t.Context(), sql)
 	require.NoError(t, err)
 }
@@ -85,17 +94,25 @@ func Exec(t *testing.T, url, sql string) {
 // Count returns the number that a query finds.
 func Count(t *testing.T, url, sql string) int {
 	t.Helper()
+
 	conn, err := pgx.Connect(t.Context(), url)
 	require.NoError(t, err)
+
 	defer func() { require.NoError(t, conn.Close(context.Background())) }()
+
 	var n int
 	require.NoError(t, conn.QueryRow(t.Context(), sql).Scan(&n))
+
 	return n
 }
 
 func docker(t *testing.T, args ...string) string {
 	t.Helper()
+
 	output, err := exec.Command("docker", args...).CombinedOutput()
 	require.NoError(t, err, "these tests need Docker: docker %s\n%s", args[0], output)
-	return strings.TrimSpace(string(output))
+
+	text := strings.TrimSpace(string(output))
+
+	return text
 }

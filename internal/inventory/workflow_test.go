@@ -28,10 +28,14 @@ func (this *outcome) Complete(_ any, err error) {
 
 func TestTwoOrdersCompeteForOneSeat(t *testing.T) {
 	var suite testsuite.WorkflowTestSuite
+
 	env := suite.NewTestWorkflowEnvironment()
 
-	var first, second outcome
-	var seats []Seat
+	var (
+		first, second outcome
+		seats         []Seat
+	)
+
 	env.RegisterDelayedCallback(func() {
 		env.UpdateWorkflow(UpdateHold, "1", &first, HoldRequest{OrderID: dana, Seats: []string{"4A"}})
 		env.UpdateWorkflow(UpdateHold, "2", &second, HoldRequest{OrderID: yosi, Seats: []string{"4A"}})
@@ -49,6 +53,7 @@ func TestTwoOrdersCompeteForOneSeat(t *testing.T) {
 	require.NoError(t, first.err)
 	require.True(t, second.done)
 	require.False(t, second.accepted, "a rejected request must not reach history")
+
 	var appErr *temporal.ApplicationError
 	require.ErrorAs(t, second.err, &appErr)
 	require.Equal(t, ErrTypeSeatsUnavailable, appErr.Type())
@@ -57,9 +62,11 @@ func TestTwoOrdersCompeteForOneSeat(t *testing.T) {
 
 func TestContinueAsNewKeepsSeats(t *testing.T) {
 	var suite testsuite.WorkflowTestSuite
+
 	env := suite.NewTestWorkflowEnvironment()
 
 	var hold outcome
+
 	env.RegisterDelayedCallback(func() {
 		env.SetContinueAsNewSuggested(true)
 		env.UpdateWorkflow(UpdateHold, "1", &hold, HoldRequest{OrderID: dana, Seats: []string{"4A"}})
@@ -68,8 +75,10 @@ func TestContinueAsNewKeepsSeats(t *testing.T) {
 	env.ExecuteWorkflow(FlightWorkflow, New([]string{"4A"}))
 
 	require.NoError(t, hold.err)
+
 	var next *workflow.ContinueAsNewError
 	require.ErrorAs(t, env.GetWorkflowError(), &next)
+
 	var carried Inventory
 	require.NoError(t, converter.GetDefaultDataConverter().FromPayloads(next.Input, &carried))
 	require.Equal(t, []string{"4A"}, heldBy(carried, dana))
@@ -86,21 +95,27 @@ type step struct {
 // after the callback that sent them returns, so each check gets its own one.
 func runFlight(t *testing.T, seatIDs []string, steps ...step) {
 	t.Helper()
+
 	var suite testsuite.WorkflowTestSuite
+
 	env := suite.NewTestWorkflowEnvironment()
 
 	at := time.Millisecond
 	checked := 0
+
 	for _, s := range steps {
 		var result outcome
+
 		env.RegisterDelayedCallback(func() { env.UpdateWorkflow(s.update, "", &result, s.arg) }, at)
 		env.RegisterDelayedCallback(func() {
 			require.True(t, result.done, "%s did not finish", s.update)
 			s.check(result, querySeats(t, env))
+
 			checked++
 		}, at+time.Millisecond)
 		at += 2 * time.Millisecond
 	}
+
 	env.RegisterDelayedCallback(env.CancelWorkflow, at)
 
 	env.ExecuteWorkflow(FlightWorkflow, New(seatIDs))
@@ -109,15 +124,19 @@ func runFlight(t *testing.T, seatIDs []string, steps ...step) {
 
 func querySeats(t *testing.T, env *testsuite.TestWorkflowEnvironment) []Seat {
 	t.Helper()
+
 	value, err := env.QueryWorkflow(QuerySeats)
 	require.NoError(t, err)
+
 	var seats []Seat
 	require.NoError(t, value.Get(&seats))
+
 	return seats
 }
 
 func requireAppError(t *testing.T, err error, errType string) {
 	t.Helper()
+
 	var appErr *temporal.ApplicationError
 	require.ErrorAs(t, err, &appErr)
 	require.Equal(t, errType, appErr.Type())
@@ -156,8 +175,10 @@ func TestWorkflowErrorTypes(t *testing.T) {
 		step{UpdateHold, HoldRequest{dana, []string{"4B"}}, failsWith(ErrTypeAlreadyConfirmed)},
 		step{UpdateHold, HoldRequest{yosi, []string{"4A", "4B"}}, func(result outcome, _ []Seat) {
 			requireAppError(t, result.err, ErrTypeSeatsUnavailable)
+
 			var appErr *temporal.ApplicationError
 			require.ErrorAs(t, result.err, &appErr)
+
 			var taken []string
 			require.NoError(t, errs.Root(appErr).Details(&taken))
 			require.Equal(t, []string{"4A"}, taken)
@@ -168,17 +189,22 @@ func TestWorkflowErrorTypes(t *testing.T) {
 // Holds have no timeout of their own: only the order workflow may end them.
 func TestFlightNeverExpiresHolds(t *testing.T) {
 	var suite testsuite.WorkflowTestSuite
+
 	env := suite.NewTestWorkflowEnvironment()
 
 	var hold outcome
+
 	checked := false
+
 	env.RegisterDelayedCallback(func() {
 		env.UpdateWorkflow(UpdateHold, "", &hold, HoldRequest{dana, []string{"4A"}})
 	}, time.Millisecond)
 	env.RegisterDelayedCallback(func() {
 		require.NoError(t, hold.err)
 		require.Equal(t, SeatHeld, querySeats(t, env)[0].Status)
+
 		checked = true
+
 		env.CancelWorkflow()
 	}, 24*time.Hour)
 

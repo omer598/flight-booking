@@ -78,16 +78,20 @@ type Worker struct {
 func Load() (Config, error) {
 	v := viper.New()
 	v.SetConfigType("yaml")
+
 	if err := v.ReadConfig(bytes.NewReader(defaults)); err != nil {
 		return Config{}, errs.Wrapf(err, "config.yaml")
 	}
+
 	file := os.Getenv(FileVariable)
 	if file != "" {
 		v.SetConfigFile(file)
+
 		if err := v.MergeInConfig(); err != nil {
 			return Config{}, errs.Wrapf(err, "%s=%s", FileVariable, file)
 		}
 	}
+
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_")) // hold.duration is HOLD_DURATION
 	v.AutomaticEnv()
 
@@ -95,7 +99,10 @@ func Load() (Config, error) {
 	if err := v.UnmarshalExact(&c, viper.DecodeHook(duration)); err != nil {
 		return Config{}, errs.Wrapf(err, "%s=%s", FileVariable, file)
 	}
-	return c, errs.Wrapf(c.check(), "%s=%s", FileVariable, file)
+
+	err := c.check()
+
+	return c, errs.Wrapf(err, "%s=%s", FileVariable, file)
 }
 
 // duration parses a time such as 10s. Without this check, a plain 10 in the file
@@ -104,10 +111,12 @@ func duration(_, to reflect.Type, value any) (any, error) {
 	if to != reflect.TypeFor[time.Duration]() {
 		return value, nil
 	}
+
 	text, ok := value.(string)
 	if !ok {
 		return nil, fmt.Errorf("%v needs a unit, such as %vs", value, value)
 	}
+
 	return time.ParseDuration(text)
 }
 
@@ -115,12 +124,15 @@ var _ mapstructure.DecodeHookFuncType = duration
 
 func (this Config) check() error {
 	var problems []error
+
 	require := func(ok bool, key, rule string, value any) {
 		if !ok {
-			problems = append(problems, fmt.Errorf("%s must be %s, not %v", key, rule, value))
+			problem := fmt.Errorf("%s must be %s, not %v", key, rule, value)
+			problems = append(problems, problem)
 		}
 	}
-	for key, value := range map[string]time.Duration{
+
+	durations := map[string]time.Duration{
 		"database.connect_timeout":   this.Database.ConnectTimeout,
 		"server.request_timeout":     this.Server.RequestTimeout,
 		"server.read_header_timeout": this.Server.ReadHeaderTimeout,
@@ -129,14 +141,19 @@ func (this Config) check() error {
 		"payment.validation_timeout": this.Payment.ValidationTimeout,
 		"payment.retry_pause":        this.Payment.RetryPause,
 		"worker.sticky_timeout":      this.Worker.StickyTimeout,
-	} {
+	}
+	for key, value := range durations {
 		require(value > 0, key, "above 0", value)
 	}
+
 	require(this.Payment.MaxAttempts >= 1, "payment.max_attempts", "at least 1", this.Payment.MaxAttempts)
 	require(this.Payment.FailureRate >= 0 && this.Payment.FailureRate <= 1,
 		"payment.failure_rate", "from 0 to 1", this.Payment.FailureRate)
 	require(this.Payment.Delay >= 0, "payment.delay", "0 or more", this.Payment.Delay)
 	require(this.Worker.UpdatesPerFlight >= 1 && this.Worker.UpdatesPerFlight <= 10,
 		"worker.updates_per_flight", "from 1 to 10", this.Worker.UpdatesPerFlight)
-	return errors.Join(problems...)
+
+	allProblems := errors.Join(problems...)
+
+	return allProblems
 }

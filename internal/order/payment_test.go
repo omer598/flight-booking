@@ -80,6 +80,7 @@ func TestTimeoutsCountAsAttempts(t *testing.T) {
 	h := newHarness(t)
 	timeout := temporal.NewTimeoutError(enums.TIMEOUT_TYPE_START_TO_CLOSE, nil)
 	calls := 0
+
 	h.env.OnActivity(activities.ValidatePayment, anything, anything, anything).Return(func(context.Context, string, string) error {
 		calls++
 		return timeout
@@ -97,7 +98,9 @@ func TestTimeoutsCountAsAttempts(t *testing.T) {
 func TestEachAttemptHasTenSeconds(t *testing.T) {
 	h := newHarness(t)
 	h.pay.validateErrors = []error{errDeclined}
+
 	var limits []time.Duration
+
 	h.env.SetOnActivityStartedListener(func(info *activity.Info, _ context.Context, _ converter.EncodedValues) {
 		if info.ActivityType.Name == "ValidatePayment" {
 			limits = append(limits, info.StartToCloseTimeout)
@@ -112,16 +115,19 @@ func TestEachAttemptHasTenSeconds(t *testing.T) {
 func TestMalformedCodeCostsNothing(t *testing.T) {
 	h := newHarness(t)
 	h.selectAt(time.Minute, "4A")
+
 	var rejected []*outcome
 	for i, bad := range []string{"", "1234", "123456", "12a45"} {
 		rejected = append(rejected, h.payAt(2*time.Minute+time.Duration(i)*time.Second, bad))
 	}
+
 	state := h.stateAt(3 * time.Minute)
 	_, ended := h.run()
 
 	for _, result := range rejected {
 		result.requireError(t, ErrTypeInvalidCode)
 	}
+
 	require.Equal(t, StatusHeld, state.Status)
 	require.Zero(t, state.PaymentAttempt)
 	require.Empty(t, h.pay.codes)

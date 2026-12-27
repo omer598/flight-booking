@@ -16,11 +16,13 @@ const (
 
 func heldBy(inv Inventory, orderID string) []string {
 	var ids []string
+
 	for _, s := range inv.Seats {
 		if s.OrderID == orderID {
 			ids = append(ids, s.ID)
 		}
 	}
+
 	return ids
 }
 
@@ -77,15 +79,19 @@ func TestOperationsAreIdempotent(t *testing.T) {
 	for range 2 {
 		require.NoError(t, inv.Hold(dana, []string{"4A"}))
 	}
+
 	for range 2 {
 		require.NoError(t, inv.Confirm(dana))
 	}
+
 	require.Equal(t, SeatSold, inv.Seats[0].Status)
 
 	require.NoError(t, inv.Hold(yosi, []string{"4B"}))
+
 	for range 2 {
 		inv.Release(yosi)
 	}
+
 	require.Equal(t, SeatAvailable, inv.Seats[1].Status)
 }
 
@@ -136,6 +142,7 @@ func TestUnavailableErrorListsEveryTakenSeat(t *testing.T) {
 	require.NoError(t, inv.Hold(yosi, []string{"4C"}))
 
 	err := inv.Hold("order-noa", []string{"4C", "4B", "4A"})
+
 	var unavailable *SeatsUnavailableError
 	require.ErrorAs(t, err, &unavailable)
 	require.Equal(t, []string{"4C", "4A"}, unavailable.Seats)
@@ -189,6 +196,7 @@ func TestRandomOperationsKeepInvariants(t *testing.T) {
 
 	for seed := range uint64(500) {
 		rng := rand.New(rand.NewPCG(seed, 0))
+
 		inv := New(ids)
 		for step := range 40 {
 			before := slices.Clone(inv.Seats)
@@ -201,6 +209,7 @@ func TestRandomOperationsKeepInvariants(t *testing.T) {
 				for _, i := range rng.Perm(len(ids))[:rng.IntN(4)] {
 					want = append(want, ids[i])
 				}
+
 				if err := inv.Hold(order, want); err != nil {
 					require.Equal(t, before, inv.Seats, "%s: failed hold changed state", where)
 				} else {
@@ -217,9 +226,11 @@ func TestRandomOperationsKeepInvariants(t *testing.T) {
 			for i, seat := range inv.Seats {
 				require.Equal(t, ids[i], seat.ID, where)
 				require.Equal(t, seat.Status == SeatAvailable, seat.OrderID == "", where)
+
 				if before[i].Status == SeatSold {
 					require.Equal(t, before[i], seat, "%s: sold seat changed", where)
 				}
+
 				if before[i].Status != SeatAvailable && before[i].OrderID != order {
 					require.Equal(t, before[i], seat, "%s: another order's seat changed", where)
 				}

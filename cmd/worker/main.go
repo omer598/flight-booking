@@ -32,10 +32,12 @@ func run() error {
 	if err != nil {
 		return errs.Wrapf(err, "settings")
 	}
+
 	logger, err := logging.New(os.Stderr, settings.Log.Level)
 	if err != nil {
 		return errs.Wrapf(err, "log.level")
 	}
+
 	slog.SetDefault(logger)
 
 	c, err := client.Dial(client.Options{
@@ -66,7 +68,10 @@ func run() error {
 		Payments: provider{payment.Simulator{FailureRate: settings.Payment.FailureRate, Delay: settings.Payment.Delay}, ledger},
 		Notifier: order.LogNotifier{},
 	})
-	return errs.Wrapf(w.Run(worker.InterruptCh()), "taskQueue=%s", inventory.TaskQueue)
+
+	err = w.Run(worker.InterruptCh())
+
+	return errs.Wrapf(err, "taskQueue=%s", inventory.TaskQueue)
 }
 
 // provider is the simulated payment provider: random validation, real records.
@@ -82,11 +87,14 @@ func openLedger(database config.Database) (payment.Ledger, func(), error) {
 		slog.Warn("no database.url, charges are forgotten when this worker stops")
 		return &payment.Memory{}, func() {}, nil
 	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), database.ConnectTimeout)
 	defer cancel()
+
 	ledger, err := postgres.Open(ctx, database.URL)
 	if err != nil {
 		return nil, nil, errs.Wrapf(err, "open")
 	}
+
 	return ledger, ledger.Close, nil
 }

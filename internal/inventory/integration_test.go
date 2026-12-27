@@ -57,13 +57,16 @@ func startFlight(t *testing.T, ctx context.Context, c client.Client) *flight {
 	for i := range 20 {
 		ids = append(ids, fmt.Sprintf("S%d", i))
 	}
+
 	_, err := c.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: f.id, TaskQueue: f.id}, FlightWorkflow, New(ids))
 	require.NoError(t, err)
+
 	return f
 }
 
 func (this *flight) startWorker(t *testing.T) {
 	t.Helper()
+
 	this.worker = worker.New(this.client, this.id, worker.Options{})
 	this.worker.RegisterWorkflow(FlightWorkflow)
 	require.NoError(t, this.worker.Start())
@@ -77,6 +80,7 @@ func (this *flight) update(updateID, name string, arg any) error {
 	if err != nil {
 		return err
 	}
+
 	return handle.Get(this.ctx, nil)
 }
 
@@ -86,10 +90,13 @@ func (this *flight) hold(order string, seats ...string) error {
 
 func (this *flight) inventory(t *testing.T) Inventory {
 	t.Helper()
+
 	value, err := this.client.QueryWorkflow(this.ctx, this.id, "", QuerySeats)
 	require.NoError(t, err)
+
 	var inv Inventory
 	require.NoError(t, value.Get(&inv.Seats))
+
 	return inv
 }
 
@@ -97,17 +104,21 @@ func (this *flight) inventory(t *testing.T) Inventory {
 func (this *flight) holdAll(n int, seats func(i int) []string) []error {
 	errs := make([]error, n)
 	start := make(chan struct{})
+
 	var wg sync.WaitGroup
 	for i := range n {
 		wg.Go(func() {
 			<-start
+
 			errs[i] = safe.Call(func() error {
 				return this.hold(fmt.Sprintf("order-%d", i), seats(i)...)
 			})
 		})
 	}
+
 	close(start)
 	wg.Wait()
+
 	return errs
 }
 
@@ -115,6 +126,7 @@ func testOneWinner(t *testing.T, f *flight) {
 	errs := f.holdAll(30, func(int) []string { return []string{"S0"} })
 
 	var winners []string
+
 	for i, err := range errs {
 		if err == nil {
 			winners = append(winners, fmt.Sprintf("order-%d", i))
@@ -122,6 +134,7 @@ func testOneWinner(t *testing.T, f *flight) {
 			requireAppError(t, err, ErrTypeSeatsUnavailable)
 		}
 	}
+
 	require.Len(t, winners, 1)
 	require.Equal(t, winners[0], f.inventory(t).Seats[0].OrderID)
 }
@@ -130,6 +143,7 @@ func testNoFalseConflicts(t *testing.T, f *flight) {
 	for _, err := range f.holdAll(20, func(i int) []string { return []string{fmt.Sprintf("S%d", i)} }) {
 		require.NoError(t, err)
 	}
+
 	for i, seat := range f.inventory(t).Seats {
 		require.Equal(t, fmt.Sprintf("order-%d", i), seat.OrderID)
 	}
@@ -198,10 +212,12 @@ func TestIntegrationContinueAsNew(t *testing.T) {
 	require.NoError(t, f.hold(dana, "S18"))
 	require.NoError(t, f.update("", UpdateConfirm, dana))
 	require.NoError(t, f.hold(yosi, "S19"))
+
 	for range 3 {
 		for _, err := range f.holdAll(18, func(i int) []string { return []string{fmt.Sprintf("S%d", i)} }) {
 			require.NoError(t, err)
 		}
+
 		for i := range 18 {
 			require.NoError(t, f.update("", UpdateRelease, fmt.Sprintf("order-%d", i)))
 		}
@@ -210,9 +226,11 @@ func TestIntegrationContinueAsNew(t *testing.T) {
 	require.NotEqual(t, firstRun, f.runID(t), "never continued as new")
 	seats := f.inventory(t).Seats
 	require.Len(t, seats, 20)
+
 	for _, seat := range seats[:18] {
 		require.Equal(t, SeatAvailable, seat.Status, seat.ID)
 	}
+
 	require.Equal(t, SeatSold, seats[18].Status)
 	require.Equal(t, dana, seats[18].OrderID)
 	require.Equal(t, SeatHeld, seats[19].Status)
@@ -222,7 +240,9 @@ func TestIntegrationContinueAsNew(t *testing.T) {
 
 func (this *flight) runID(t *testing.T) string {
 	t.Helper()
+
 	description, err := this.client.DescribeWorkflow(this.ctx, this.id, "")
 	require.NoError(t, err)
+
 	return description.WorkflowExecution.RunID
 }

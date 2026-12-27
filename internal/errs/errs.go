@@ -25,27 +25,36 @@ func Wrapf(err error, format string, args ...any) error {
 	if err == nil {
 		return nil
 	}
+
 	message := caller() + " " + fmt.Sprintf(format, args...)
 
 	if appErr, ok := errors.AsType[*temporal.ApplicationError](err); ok {
-		return temporal.NewApplicationErrorWithOptions(message, appErr.Type(), temporal.ApplicationErrorOptions{
+		options := temporal.ApplicationErrorOptions{
 			NonRetryable: appErr.NonRetryable(),
 			Category:     appErr.Category(),
 			Cause:        err,
-		})
+		}
+		wrapped := temporal.NewApplicationErrorWithOptions(message, appErr.Type(), options)
+
+		return wrapped
 	}
-	return fmt.Errorf("%s: %w", message, err)
+
+	wrapped := fmt.Errorf("%s: %w", message, err)
+
+	return wrapped
 }
 
 // Root returns the innermost ApplicationError, the one with the original
 // message and details, or nil if there is none.
 func Root(err error) *temporal.ApplicationError {
 	var root *temporal.ApplicationError
+
 	for ; err != nil; err = errors.Unwrap(err) {
 		if appErr, ok := err.(*temporal.ApplicationError); ok { //nolint:errorlint // the loop unwraps
 			root = appErr
 		}
 	}
+
 	return root
 }
 
@@ -55,6 +64,9 @@ func caller() string {
 	if !ok {
 		return "unknown"
 	}
-	name := filepath.Base(runtime.FuncForPC(pc).Name()) // drops the module path
-	return fmt.Sprintf("%s (%s:%d)", name, filepath.Base(file), line)
+
+	function := filepath.Base(runtime.FuncForPC(pc).Name()) // drops the module path
+	place := fmt.Sprintf("%s (%s:%d)", function, filepath.Base(file), line)
+
+	return place
 }

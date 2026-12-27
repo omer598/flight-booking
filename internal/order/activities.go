@@ -57,15 +57,20 @@ func (this *Activities) ValidatePayment(ctx context.Context, orderID, code strin
 	if errors.Is(err, payment.ErrDeclined) {
 		err = newError(ErrTypePaymentDeclined, err.Error())
 	}
+
 	return errs.Wrapf(err, "order=%s", orderID)
 }
 
 func (this *Activities) ChargePayment(ctx context.Context, orderID string, cents int64) error {
-	return errs.Wrapf(this.Payments.Charge(ctx, orderID, cents), "order=%s cents=%d", orderID, cents)
+	err := this.Payments.Charge(ctx, orderID, cents)
+
+	return errs.Wrapf(err, "order=%s cents=%d", orderID, cents)
 }
 
 func (this *Activities) RefundPayment(ctx context.Context, orderID string) error {
-	return errs.Wrapf(this.Payments.Refund(ctx, orderID), "order=%s", orderID)
+	err := this.Payments.Refund(ctx, orderID)
+
+	return errs.Wrapf(err, "order=%s", orderID)
 }
 
 func (this *Activities) SendConfirmation(ctx context.Context, orderID string, seats []string, cents int64) error {

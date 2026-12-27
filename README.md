@@ -28,7 +28,7 @@ go run ./cmd/worker
 go run ./cmd/server
 ```
 
-This sells three demo flights and keeps charges in the worker's memory, so a crash can forget a charge. To avoid that, set `DATABASE_URL` for both the server and the worker, for example `postgres://user:password@localhost:5432/flights`.
+This sells the demo flights and keeps charges in the worker's memory, so a crash can forget a charge. To avoid that, set `DATABASE_URL` for both the server and the worker, for example `postgres://user:password@localhost:5432/flights`.
 
 ### Using it
 
@@ -63,10 +63,16 @@ docker compose exec db psql -U flights
 ```
 
 ```sql
-INSERT INTO flights VALUES ('LX257', 'Tel Aviv', 'Zurich', now() + interval '30 days');
-INSERT INTO cabins VALUES ('LX257', 'Business', 1, 3, 72000), ('LX257', 'Economy', 4, 20, 19900);  -- rows, price in cents
-INSERT INTO bags VALUES ('LX257', 'checked', 'Checked bag, 23 kg', 4500, 2);                       -- price in cents, at most 2 per seat
+WITH flight AS (
+    INSERT INTO flights (number, origin, destination, departure)
+    VALUES ('LX257', 'Tel Aviv', 'Zurich', now() + interval '30 days') RETURNING id
+), seats AS (                       -- rows, price in cents
+    INSERT INTO cabins SELECT id, 'Business', 1, 3, 72000 FROM flight UNION ALL SELECT id, 'Economy', 4, 20, 19900 FROM flight
+)                                   -- price in cents, at most 2 per seat
+INSERT INTO bags SELECT id, 'checked', 'Checked bag, 23 kg', 4500, 2 FROM flight;
 ```
+
+A flight here is one departure, and the database gives it an ID. A number such as `LX257` flies on many days, so it does not say which seats are meant. The same number cannot depart twice at the same time.
 
 A new price applies to new orders. A flight's rows are fixed once someone has opened it, since seats may be sold by then.
 
@@ -126,11 +132,13 @@ An operator can also cancel an open order's workflow, which releases its seats.
 |---|---|---|
 | `GET /api/flights` | | 200 |
 | `GET /api/flights/{id}/seats` | | 200 |
-| `POST /api/orders` | `{"flightId": "LY315"}` | 201 |
+| `POST /api/orders` | `{"flightId": "c3e348b5-..."}`, an `id` from the list of flights | 201 |
 | `GET /api/orders/{id}` | | 200 |
 | `PUT /api/orders/{id}/seats` | `{"seats": ["4A", "4B"]}`, the complete selection | 200 |
 | `PUT /api/orders/{id}/bags` | `{"bags": {"checked": 2}}`, the complete baggage | 200 |
 | `POST /api/orders/{id}/payment` | `{"code": "12345"}` | 202, result shows in the order |
+
+`POST /api/orders` sets a cookie, and the other order requests need it. With `curl`, add `-c jar.txt -b jar.txt` to each request. Without it, the order is "not found".
 
 Errors look like `{"error": {"code": "SeatsUnavailable", "message": "...", "seats": ["4A"]}}`.
 
@@ -149,6 +157,12 @@ Errors look like `{"error": {"code": "SeatsUnavailable", "message": "...", "seat
 **Payment attempts are a loop in the workflow, not a `RetryPolicy`.** Temporal hides an activity's retries from its workflow, and customers should see "attempt 2 of 3". Each attempt is a separate activity with a 10-second timeout.
 
 **An order copies its rules when it is created.** The hold time and the payment rules travel in the workflow's input. Workflow code must not read settings: when Temporal replays an order, it has to make the same decisions as before, even if the settings have changed.
+
+**An order belongs to the browser that created it.** The browser gets a random secret in an `HttpOnly` cookie, and the order's ID is a hash of that secret. Any server can check a request without a lookup or a shared key, and an ID seen in a log or on the page is not enough to open the order. The cookie is sent only for its own order (`Path`) and only from our own pages (`SameSite=Strict`). In addition, Go's `http.CrossOriginProtection` refuses changes that another site makes a browser send (CSRF), so no CSRF token is needed.
+
+**Foreign text cannot run as code (XSS).** The web app shows text with `textContent`, never as HTML. As a second layer, a `Content-Security-Policy` header lets the browser run and load only files from our own server, and keeps other sites from framing the page.
+
+**The page's address names the flight, not the order.** It holds the ID of one departure, since a flight number such as LY315 flies on many days. A link can be shared, and whoever opens it gets an order of their own on the same flight. The order ID is kept in the browser's history entry (`history.state`), so reload, Back and Forward return to the order. Two tabs of one browser can still share an order, for example after duplicating a tab. The workflow then handles their changes one at a time, and both tabs show the result. If both change seats within the same second, the later selection wins, since each request carries the complete list.
 
 **Logs tell the story of an order.** The worker logs each step with the order's workflow ID, and the server logs every change request. Expected errors, such as a taken seat, are not logged as failures. Payment codes are never logged.
 
@@ -173,7 +187,8 @@ Errors look like `{"error": {"code": "SeatsUnavailable", "message": "...", "seat
 ## Limitations
 
 - Each seat change restarts the timer, as the spec asks, so a customer can hold seats indefinitely.
-- There are no user accounts. Whoever knows an order's random ID can act on it, and the logs contain these IDs.
+- There are no user accounts, so an order cannot be continued in another browser, nor after its cookie is deleted or 24 hours old.
+- The cookie is marked `Secure` only when the server itself speaks HTTPS. Behind a proxy that handles HTTPS, this should be a setting.
 - Payment codes are stored in Temporal's history as plain text. Real ones would need an encrypting data converter.
 - The simulated provider shares the project's database. A real one would keep its own records, and take the order ID as the idempotency key.
 - The server and the worker need the database to start, though not to keep running.
@@ -185,7 +200,11 @@ These go beyond the spec, or against it, so they are left out:
 
 - **A cap on the total hold time.** A seat change would still restart the 15 minutes, but never past, say, 45 minutes from the start of the order.
 - **Another code after a failed payment.** The spec ends the order after 3 failures. The customer could instead get the rest of the hold time to enter a new code, with a limit on how often.
-- **Freeing seats early.** A "cancel order" button would be the safe way. Noticing that a page has stopped polling is only a guess: browsers slow down background tabs, and phones lock.
+- **Holding seats later.** Today every click on a seat holds it, as the spec has the 15 minutes start when seats are chosen. Instead, clicks could stay in the browser until the customer presses "Continue", which holds all the chosen seats at once.
+  - *For:* people who only look around block nobody, which is most of what "freeing seats early" below tries to solve, and with less machinery. There is also one request per order instead of one per click, so less load on a popular flight.
+  - *Against:* customers learn later that a seat is gone, perhaps after choosing for a whole family, and the seat map shows fewer seats as taken than people are about to take. On a flight in high demand this means more disappointment at "Continue".
+  - *When:* it suits flights with seats to spare. Holding at the click suits sales where seats go in seconds. The API needs no change, since it already takes the complete list of seats, all or nothing.
+- **Freeing seats early when the customer leaves.** The page would send a signal as it closes (`pagehide` with `navigator.sendBeacon`), and the order would be marked "away". Its original deadline would stay as it is, beside a second one 3 minutes ahead, and the earlier of the two would count. Coming back would only remove the second, so a reload costs no time. The order ID is already in the browser's history entry, so Back and reload find the order; a closed tab would need it stored elsewhere, such as in `localStorage`. Browsers do not always send the signal, for example when a phone kills the page, so the 15 minutes would stay as the fallback. Each page load would have an ID of its own, and the order would be away only when none is left. That covers several tabs, and a reload whose "left" signal arrives after the new page has already opened.
 
 ## Tests
 
@@ -207,7 +226,7 @@ golangci-lint run                                            # linters, set up i
   - `internal/api`: the backend over HTTP, including a real 10-second payment timeout.
 - **End to end:** in `e2e`, behind a build tag of their own, `e2eTest`, so Chrome runs only when asked for. They build and run the real server and worker, and also need Chrome.
   - Database: a flight added and a price changed while customers book, a database that goes away, and a worker killed between charging and reporting it.
-  - Browser: booking, two customers at once, being beaten to a seat, expiry, failed payment, reload and back, two tabs, keyboard, phone, a lost server.
+  - Browser: booking, two customers at once, being beaten to a seat, expiry, failed payment, reload and back, two tabs, a shared link, a stranger with the order's ID, injected code, keyboard, phone, a lost server.
   - API: bad and hostile requests, and 250 customers at once. After each rush, no seat may be sold twice or stay held.
   - Operations: killed processes, a Temporal outage, a distant Temporal, wrong settings, and shutdown.
 
