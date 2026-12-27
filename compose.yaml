@@ -1,0 +1,79 @@
+name: flight-booking
+
+services:
+  # The development server: one process with a SQLite file. Production would run
+  # a Temporal cluster or Temporal Cloud instead.
+  temporal:
+    image: temporalio/temporal:1.11.0
+    command: server start-dev --ip 0.0.0.0 --log-level warn --db-filename /home/temporal/temporal.db
+    volumes:
+      - temporal-data:/home/temporal
+    ports:
+      - "127.0.0.1:${TEMPORAL_UI_PORT:-8233}:8233"
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+      start_interval: 1s
+    restart: unless-stopped
+
+  # The flight catalog, used by the server, and the charges, used by the worker.
+  # It is not reachable from outside, hence the simple password.
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: flights
+      POSTGRES_PASSWORD: flights
+      POSTGRES_DB: flights
+    volumes:
+      - catalog-data:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP, which the server refuses until its first setup is done.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "flights"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+      start_interval: 1s
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: cmd/worker/Dockerfile
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      DATABASE_URL: postgres://flights:flights@db:5432/flights
+      PAYMENT_FAILURE_RATE: # without a value, taken from your shell if set there
+      PAYMENT_DELAY:
+      LOG_LEVEL:
+    depends_on:
+      db:
+        condition: service_healthy
+      temporal:
+        condition: service_healthy
+    restart: unless-stopped
+
+  server:
+    build:
+      context: .
+      dockerfile: cmd/server/Dockerfile
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      DATABASE_URL: postgres://flights:flights@db:5432/flights
+      HOLD_DURATION: # without a value, taken from your shell if set there
+      LOG_LEVEL:
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+      temporal:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  catalog-data:
+  temporal-data:

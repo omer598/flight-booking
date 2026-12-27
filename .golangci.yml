@@ -1,0 +1,28 @@
+version: "2"
+run:
+  build-tags: [IntegrationTests, e2eTest]
+linters:
+  enable:
+    - bodyclose
+    - durationcheck
+    - errorlint
+    - gocritic
+    - misspell
+    - modernize
+    - nilerr
+    - testifylint
+    - unconvert
+    - unparam
+  settings:
+    staticcheck:
+      checks: ["all", "-ST1000", "-ST1003", "-ST1006", "-ST1016", "-ST1020", "-ST1021", "-ST1022"] # the defaults, and ST1006: receivers are named "this" here
+  exclusions:
+    presets: [std-error-handling]
+    rules:
+      - path: ^e2e/
+        linters: [unparam] # helpers may take the same flight every time
+formatters:
+  enable: [gofmt]
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

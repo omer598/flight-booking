@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Flight booking</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header><a href="#" id="home">Flight booking</a></header>
+
+  <main>
+    <p id="alert" role="alert" hidden></p>
+
+    <section id="flights" hidden>
+      <h1>Where to?</h1>
+      <ul id="flight-list"></ul>
+    </section>
+
+    <section id="booking" hidden>
+      <div class="cabin">
+        <h1 id="route"></h1>
+        <p id="departure"></p>
+        <ul class="legend">
+          <li><span class="swatch"></span>Free</li>
+          <li><span class="swatch mine"></span>Yours</li>
+          <li><span class="swatch held"></span>On hold</li>
+          <li><span class="swatch sold"></span>Sold</li>
+        </ul>
+        <div id="seats" role="group" aria-label="Seat map"></div>
+      </div>
+
+      <aside id="order">
+        <div class="clock">
+          <span id="timer-label"></span>
+          <strong id="timer" role="timer"></strong>
+        </div>
+        <p id="message" role="status"></p>
+        <fieldset id="bags">
+          <legend>Add bags</legend>
+          <ul id="bag-list"></ul>
+        </fieldset>
+        <dl>
+          <div><dt>Status</dt><dd id="status"></dd></div>
+          <div><dt>Seats</dt><dd id="chosen"></dd></div>
+          <div id="bags-row" hidden><dt>Bags</dt><dd id="chosen-bags"></dd></div>
+          <div><dt>Total</dt><dd id="total"></dd></div>
+          <div id="attempt-row" hidden><dt>Payment attempt</dt><dd id="attempt"></dd></div>
+          <div><dt>Order</dt><dd id="order-id"></dd></div>
+        </dl>
+        <form id="payment">
+          <label for="code">5-digit payment code</label>
+          <input id="code" inputmode="numeric" autocomplete="off" maxlength="5" pattern="[0-9]{5}"
+                 title="Five digits" required>
+          <button id="pay">Pay</button>
+        </form>
+        <button id="again" type="button" hidden>Book another flight</button>
+      </aside>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

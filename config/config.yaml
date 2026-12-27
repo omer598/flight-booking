@@ -1,0 +1,48 @@
+# The settings of the server and the worker, with their defaults. This file is
+# compiled into both programs, so rebuild after changing it. To change settings
+# without a rebuild:
+#   - CONFIG_FILE=my.yaml    a file with only the settings that differ
+#   - HOLD_DURATION=30s      a variable for one setting, here hold.duration
+# A variable wins over the file, and the file over what is written here.
+# Times need a unit: 500ms, 10s, 15m.
+
+log:
+  level: info # debug adds page polling and Temporal details; also warn, error
+
+temporal:
+  address: localhost:7233
+
+database:
+  # PostgreSQL, for flights and charges. When empty, the demo flights are sold
+  # and charges are kept in memory. It holds a password, so set it with the
+  # variable DATABASE_URL and not here.
+  url: ""
+  connect_timeout: 15s
+
+# Server only
+server:
+  address: localhost:8080
+  request_timeout: 15s
+  read_header_timeout: 5s
+  shutdown_timeout: 10s
+
+# Rules that an order copies when it is created. The server decides them, and a
+# change applies to new orders only.
+hold:
+  duration: 15m
+payment:
+  max_attempts: 3 # counts the first one too
+  validation_timeout: 10s
+  retry_pause: 1s
+  # The next two are the worker's: how the pretended payment provider behaves.
+  failure_rate: 0.15 # 0 never declines, 1 always does
+  delay: 2s # above validation_timeout, every attempt times out
+
+# Worker only
+worker:
+  # How long Temporal waits for the worker that has an order in memory before
+  # another may take over. Customers wait with it after a crash.
+  sticky_timeout: 1s
+  # Requests that one worker sends to a flight at once; the rest queue. Temporal
+  # refuses more than 10 from all workers together.
+  updates_per_flight: 5
