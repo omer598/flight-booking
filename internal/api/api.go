@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"os"
 	"time"
 
 	"flight-booking/internal/catalog"
@@ -221,6 +222,12 @@ func readJSON(w http.ResponseWriter, r *http.Request, into any) error {
 			tooLarge := &problem{status: http.StatusRequestEntityTooLarge, Code: "BodyTooLarge", Message: "the body is too large"}
 
 			return tooLarge
+		}
+
+		if errors.Is(err, os.ErrDeadlineExceeded) { // the server's ReadTimeout
+			tooSlow := &problem{status: http.StatusRequestTimeout, Code: "RequestTooSlow", Message: "the body took too long to arrive"}
+
+			return tooSlow
 		}
 
 		return badRequest("invalid JSON body: " + err.Error())

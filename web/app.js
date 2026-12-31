@@ -15,6 +15,7 @@ let order = null;
 let clockOffset = 0; // server time minus browser time, in milliseconds
 let busy = false;    // a change is being sent
 let version = 0;     // grows with every change, so that older replies can be dropped
+let visit = 0;       // grows with every page opened, even if it is the same order again
 let pollTimer;
 
 async function api(method, path, body) {
@@ -59,12 +60,13 @@ function setOrder(next) {
   renderOrder();
 }
 
-// change sends one change at a time and shows its result.
+// change sends one change at a time and shows its result, unless the customer has
+// moved to another page by then. That page has its own busy and version.
 async function change(send) {
   if (busy) return;
 
-  const { orderId } = order;
-  const left = () => order?.orderId !== orderId; // the customer moved to another page
+  const started = visit;
+  const left = () => visit !== started;
 
   busy = true;
   version++;
@@ -82,11 +84,13 @@ async function change(send) {
       : error.message;
 
     if (!left()) showAlert(message);
-  } finally {
-    version++;
-    busy = false;
-    poll();
   }
+
+  if (left()) return;
+
+  version++;
+  busy = false;
+  poll();
 }
 
 // poll refreshes the order and the seat map, then schedules the next round
@@ -415,7 +419,9 @@ function flightInAddress() {
 // back and forward find it but links do not.
 async function route() {
   clearTimeout(pollTimer);
+  visit++;
   version++;
+  busy = false;
   order = null;
   showAlert();
 

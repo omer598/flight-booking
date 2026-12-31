@@ -5,7 +5,9 @@ package e2e
 import (
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -437,4 +439,46 @@ func TestShutdown(t *testing.T) {
 	worker.waitForLog(t, "Started Worker")
 	require.Zero(t, worker.end(t, syscall.SIGTERM))
 	require.NotContains(t, s.server.log.String(), "level=ERROR")
+}
+
+// TestShutdownDuringPayment stops a worker that is checking a payment code. It
+// must finish the check, or the customer waits and loses one of the attempts.
+func TestShutdownDuringPayment(t *testing.T) {
+	t.Parallel()
+	s := newStack(t, testsuite.DevServerOptions{}, "PAYMENT_DELAY=3s")
+	order := s.newOrder(t, london, "1A")
+	s.call(t, "POST", order+"/payment", goodCode, 202)
+	s.worker.waitForLog(t, "payment started")
+	time.Sleep(500 * time.Millisecond) // the check has begun, and only this worker can have it
+	s.startWorker(t).waitForLog(t, "Started Worker")
+
+	stopped := time.Now()
+
+	require.Zero(t, s.worker.end(t, syscall.SIGTERM))
+	require.Less(t, time.Since(stopped), 8*time.Second, "it must not wait longer than the check takes")
+	s.waitFor(t, order, "confirmed")
+	require.Less(t, time.Since(stopped), 8*time.Second)
+	require.Equal(t, 1, s.call(t, "GET", order, "", 200).PaymentAttempt)
+}
+
+// TestSlowRequest sends half a body and then nothing. The server must not keep
+// the connection for as long as the client likes.
+func TestSlowRequest(t *testing.T) {
+	t.Parallel()
+	s := newStack(t, testsuite.DevServerOptions{}, "SERVER_READ_TIMEOUT=1s")
+
+	connection, err := net.Dial("tcp", strings.TrimPrefix(s.url, "http://"))
+	require.NoError(t, err)
+
+	defer connection.Close()
+
+	require.NoError(t, connection.SetDeadline(time.Now().Add(5*time.Second)))
+	_, err = io.WriteString(connection, "POST /api/orders HTTP/1.1\r\nHost: flights\r\nContent-Length: 100\r\n\r\n{")
+	require.NoError(t, err)
+
+	answer, err := io.ReadAll(connection) // ends when the server hangs up
+	require.NoError(t, err)
+	require.Contains(t, string(answer), "408 Request Timeout")
+	require.Contains(t, string(answer), "RequestTooSlow")
+	require.NotContains(t, string(answer), "127.0.0.1", "network details are for the log")
 }

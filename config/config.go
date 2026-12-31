@@ -52,6 +52,7 @@ type Server struct {
 	Address           string        `mapstructure:"address"`
 	RequestTimeout    time.Duration `mapstructure:"request_timeout"`
 	ReadHeaderTimeout time.Duration `mapstructure:"read_header_timeout"`
+	ReadTimeout       time.Duration `mapstructure:"read_timeout"`
 	ShutdownTimeout   time.Duration `mapstructure:"shutdown_timeout"`
 }
 
@@ -70,6 +71,7 @@ type Payment struct {
 
 type Worker struct {
 	StickyTimeout    time.Duration `mapstructure:"sticky_timeout"`
+	StopTimeout      time.Duration `mapstructure:"stop_timeout"`
 	UpdatesPerFlight int           `mapstructure:"updates_per_flight"`
 }
 
@@ -136,11 +138,13 @@ func (this Config) check() error {
 		"database.connect_timeout":   this.Database.ConnectTimeout,
 		"server.request_timeout":     this.Server.RequestTimeout,
 		"server.read_header_timeout": this.Server.ReadHeaderTimeout,
+		"server.read_timeout":        this.Server.ReadTimeout,
 		"server.shutdown_timeout":    this.Server.ShutdownTimeout,
 		"hold.duration":              this.Hold.Duration,
 		"payment.validation_timeout": this.Payment.ValidationTimeout,
 		"payment.retry_pause":        this.Payment.RetryPause,
 		"worker.sticky_timeout":      this.Worker.StickyTimeout,
+		"worker.stop_timeout":        this.Worker.StopTimeout,
 	}
 	for key, value := range durations {
 		require(value > 0, key, "above 0", value)

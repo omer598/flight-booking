@@ -50,9 +50,28 @@ func TestHoldExpiresAndReleasesSeats(t *testing.T) {
 	require.Equal(t, StatusExpired, final.Status)
 	require.Empty(t, final.Seats)
 	require.Nil(t, final.ExpiresAt)
-	require.NotEmpty(t, final.Message)
+	require.Equal(t, "Time ran out, so your seats were released. You were not charged.", final.Message)
 	require.Equal(t, 16*time.Minute, ended)
 	require.Equal(t, inventory.SeatAvailable, h.flights.seat("4A").Status)
+}
+
+// Nothing was held, so the message must not speak of seats that were released.
+func TestOrderWithoutSeatsExpires(t *testing.T) {
+	tests := map[string]func(h *harness){
+		"never chose":    func(*harness) {},
+		"gave them back": func(h *harness) { h.selectAt(time.Minute, "4A"); h.selectAt(2 * time.Minute) },
+	}
+	for name, prepare := range tests {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			prepare(h)
+
+			final, _ := h.run()
+
+			require.Equal(t, StatusExpired, final.Status)
+			require.Equal(t, "Time ran out before you chose seats. You were not charged.", final.Message)
+		})
+	}
 }
 
 func TestChangingSeatsRestartsTimer(t *testing.T) {

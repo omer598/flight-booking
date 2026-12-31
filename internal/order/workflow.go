@@ -139,7 +139,12 @@ func (this *order) waitWhileOpen(ctx, work workflow.Context) {
 		case err != nil:
 			this.close(work, StatusCancelled, "The order was cancelled.")
 		case this.deadline.Equal(deadline):
-			this.close(work, StatusExpired, "Time ran out, so your seats were released. You were not charged.")
+			message := "Time ran out, so your seats were released. You were not charged."
+			if len(this.state.Seats) == 0 {
+				message = "Time ran out before you chose seats. You were not charged."
+			}
+
+			this.close(work, StatusExpired, message)
 		}
 
 		this.lock.Unlock()

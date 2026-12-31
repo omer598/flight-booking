@@ -77,6 +77,7 @@ func run() error {
 		Addr:              settings.Server.Address,
 		Handler:           api.NewHandler(service, web.Files, settings.Server.RequestTimeout),
 		ReadHeaderTimeout: settings.Server.ReadHeaderTimeout,
+		ReadTimeout:       settings.Server.ReadTimeout,
 	}
 
 	failed := safe.Go(server.ListenAndServe)

@@ -57,6 +57,9 @@ func run() error {
 
 	w := worker.New(c, inventory.TaskQueue, worker.Options{
 		StickyScheduleToStartTimeout: settings.Worker.StickyTimeout,
+		// Without it, stopping cuts off a payment check, which costs the customer one
+		// of the attempts.
+		WorkerStopTimeout: settings.Worker.StopTimeout,
 		// The default is 2 requests for work at a time, and when hundreds of orders
 		// start at once, most of them wait for a turn. This grows with the load.
 		WorkflowTaskPollerBehavior: worker.NewPollerBehaviorAutoscaling(worker.PollerBehaviorAutoscalingOptions{}),

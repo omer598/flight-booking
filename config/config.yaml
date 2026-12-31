@@ -24,6 +24,7 @@ server:
   address: localhost:8080
   request_timeout: 15s
   read_header_timeout: 5s
+  read_timeout: 10s # for a whole request, with its body
   shutdown_timeout: 10s
 
 # Rules that an order copies when it is created. The server decides them, and a
@@ -43,6 +44,9 @@ worker:
   # How long Temporal waits for the worker that has an order in memory before
   # another may take over. Customers wait with it after a crash.
   sticky_timeout: 1s
+  # How long a worker that is told to stop may finish what it has begun. Keep it
+  # above payment.validation_timeout, or a payment attempt can be cut off.
+  stop_timeout: 12s
   # Requests that one worker sends to a flight at once; the rest queue. Temporal
   # refuses more than 10 from all workers together.
   updates_per_flight: 5

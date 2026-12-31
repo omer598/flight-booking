@@ -184,6 +184,7 @@ func TestBrowser(t *testing.T) {
 		"wrong code":                   testWrongCode,
 		"impatient clicking":           testImpatientClicking,
 		"reload, back and forward":     testNavigation,
+		"leaving during a change":      testLeavingDuringChange,
 		"same order in two tabs":       testTwoTabs,
 		"one number, two days":         testTwoDepartures,
 		"shared link":                  testSharedLink,
@@ -356,6 +357,53 @@ func testNavigation(t *testing.T, visit func() *customer, _ *stack) {
 	c.see("#status", "Paying")
 	c.do(chromedp.Reload())
 	c.see("#status", "Confirmed")
+}
+
+// On a slow network, the reply to a change can arrive when the customer is
+// already opening another page. It must not disturb that page.
+func testLeavingDuringChange(t *testing.T, visit func() *customer, _ *stack) {
+	for name, next := range map[string]struct {
+		seat string
+		open func(c *customer)
+		want string
+	}{
+		"to another flight": {seat: "10F", want: "Paris", open: func(c *customer) {
+			c.click(fmt.Sprintf(`button[data-flight="%s"]`, paris))
+		}},
+		"and back to the same order": {seat: "10B", want: "London", open: func(c *customer) {
+			c.do(chromedp.NavigateForward())
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := visit()
+			c.t = t
+			c.openFlight(london)
+			// Hold back the change, and what the next page asks, until told.
+			c.eval(`(() => {
+				const send = window.fetch;
+				const wait = (gate) => new Promise((open) => { window[gate] = open; });
+				window.fetch = async (path, options) => {
+					if (options.method === "PUT") await wait("replyToChange");
+					else if (window.leaving && path.startsWith("/api/orders/")) await wait("replyToPage");
+					return send(path, options);
+				};
+			})()`)
+			c.click(seat(next.seat))
+			c.until(`typeof window.replyToChange`, "function")
+			c.do(chromedp.NavigateBack())
+			c.see("#flights", "Where to?")
+			c.eval(`window.leaving = true`)
+			next.open(c)
+			c.until(`typeof window.replyToPage`, "function")
+
+			c.eval(`(window.leaving = false, window.replyToChange())`)
+			time.Sleep(500 * time.Millisecond) // the late reply is handled first
+			c.eval(`window.replyToPage()`)
+
+			c.see("#route", next.want)
+			c.until(`document.querySelectorAll('#seats button[aria-disabled="false"]').length > 0`, "true")
+		})
+	}
 }
 
 // Duplicating a tab copies its history, and with it the order.

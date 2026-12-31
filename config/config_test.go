@@ -37,12 +37,19 @@ func TestDefaults(t *testing.T) {
 		Temporal: Temporal{Address: "localhost:7233"},
 		Database: Database{ConnectTimeout: 15 * time.Second},
 		Server: Server{Address: "localhost:8080", RequestTimeout: 15 * time.Second,
-			ReadHeaderTimeout: 5 * time.Second, ShutdownTimeout: 10 * time.Second},
+			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, ShutdownTimeout: 10 * time.Second},
 		Hold: Hold{Duration: 15 * time.Minute},
 		Payment: Payment{MaxAttempts: 3, ValidationTimeout: 10 * time.Second, RetryPause: time.Second,
 			FailureRate: 0.15, Delay: 2 * time.Second},
-		Worker: Worker{StickyTimeout: time.Second, UpdatesPerFlight: 5},
+		Worker: Worker{StickyTimeout: time.Second, StopTimeout: 12 * time.Second, UpdatesPerFlight: 5},
 	}, c)
+}
+
+// A worker that stops has to be able to finish a payment attempt.
+func TestWorkerOutlastsPaymentAttempt(t *testing.T) {
+	c, err := load(t, "", nil)
+	require.NoError(t, err)
+	require.Greater(t, c.Worker.StopTimeout, c.Payment.ValidationTimeout)
 }
 
 // The order package has fallbacks of its own, for orders that carry no rules.

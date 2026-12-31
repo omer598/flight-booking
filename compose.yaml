@@ -49,6 +49,7 @@ services:
       PAYMENT_FAILURE_RATE: # without a value, taken from your shell if set there
       PAYMENT_DELAY:
       LOG_LEVEL:
+    stop_grace_period: 30s # longer than worker.stop_timeout; the default is 10s
     depends_on:
       db:
         condition: service_healthy

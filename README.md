@@ -181,12 +181,17 @@ Errors look like `{"error": {"code": "SeatsUnavailable", "message": "...", "seat
 | Do bags restart the timer? | No, only seats do |
 | How many bags | A limit per seat for each kind; giving up seats removes the bags above it |
 | Request arrives after the deadline, but before Temporal fires the timer | Refused: the deadline counts |
+| A worker is stopped during a payment | It first finishes the check it has begun, so no attempt is lost |
 | Timer runs out during payment | Payment finishes first, so nobody pays for lost seats |
 | Seats cannot be confirmed after charging | Refund, and the order fails |
 
 ## Limitations
 
 - Each seat change restarts the timer, as the spec asks, so a customer can hold seats indefinitely.
+- Nothing limits how many seats one order can take, so one customer can hold a whole flight.
+- An operator must cancel an order, not terminate it. Terminating stops the workflow before it can release its seats, and they stay held.
+- Temporal accepts 2,000 updates to one workflow run. After that many changes, an order can no longer be changed or paid for, and it expires. Flights are not affected, since they continue as new.
+- A flight's workflow never ends, not even after departure.
 - There are no user accounts, so an order cannot be continued in another browser, nor after its cookie is deleted or 24 hours old.
 - The cookie is marked `Secure` only when the server itself speaks HTTPS. Behind a proxy that handles HTTPS, this should be a setting.
 - Payment codes are stored in Temporal's history as plain text. Real ones would need an encrypting data converter.
@@ -226,8 +231,8 @@ golangci-lint run                                            # linters, set up i
   - `internal/api`: the backend over HTTP, including a real 10-second payment timeout.
 - **End to end:** in `e2e`, behind a build tag of their own, `e2eTest`, so Chrome runs only when asked for. They build and run the real server and worker, and also need Chrome.
   - Database: a flight added and a price changed while customers book, a database that goes away, and a worker killed between charging and reporting it.
-  - Browser: booking, two customers at once, being beaten to a seat, expiry, failed payment, reload and back, two tabs, a shared link, a stranger with the order's ID, injected code, keyboard, phone, a lost server.
+  - Browser: booking, two customers at once, being beaten to a seat, expiry, failed payment, reload and back, leaving while a change is under way, two tabs, a shared link, a stranger with the order's ID, injected code, keyboard, phone, a lost server.
   - API: bad and hostile requests, and 250 customers at once. After each rush, no seat may be sold twice or stay held.
-  - Operations: killed processes, a Temporal outage, a distant Temporal, wrong settings, and shutdown.
+  - Operations: killed processes, a Temporal outage, a distant Temporal, a request that never finishes, wrong settings, and shutdown, also during a payment.
 
 For coverage of the running programs, set `E2E_COVERDIR` to an existing folder and read it with `go tool covdata percent -i=<folder>`.
